@@ -9,15 +9,15 @@ import { IS_WINDOWS } from '../shared/platform'
  * version and every sum together.
  */
 export const NODE = {
-  version: '24.21.0',
+  version: '24.24.0',
   sha256: {
-    'darwin-arm64': '6239d4cf92d864487ec8cd3615038f7b67e7f58b77b21cd2f09ea9fbd68065fe',
-    'darwin-x64': '0ae5a24c24bb7d015cd816c5036b3f90f2945aa872fcf54e58da054753b3a299',
-    'linux-arm64': '6ad1325edbdb5649c379b75a237147a666c95d4f9ae8d340fef2d1575d289ad2',
-    'linux-x64': 'fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6',
+    'darwin-arm64': 'b44dda7ea8b483f634fc68905757ce3f75f20a52467d748a12dfc364eb605960',
+    'darwin-x64': '9f749d88dc6e897408052afabe47634f9543b3f79a1e019324cbc8adba4c4862',
+    'linux-arm64': '1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31',
+    'linux-x64': 'e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17',
     // node-v…-win-arm64.zip and node-v…-win-x64.zip
-    'win32-arm64': '8779b1bde1d39f8d420e3b57aa657b39891af434d3de44a919044cec06785921',
-    'win32-x64': '158f7685b44de51f6c0df1d153526cbcd3e1bc739a8dfc607721cef75de9e541',
+    'win32-arm64': 'e182bd1026a6811c5ef22d8380dcc0bbb78006f752ee911f830f9b418e0da22f',
+    'win32-x64': '97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc',
   } as Record<string, string>,
 }
 
