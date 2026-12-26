@@ -5,16 +5,15 @@
 // serves the newest build for each platform (stable once published, else alpha), counted in the
 // gui-www D1 database. Both send the part of a file a Range header asks for, so an update
 // downloads only what changed and an interrupted download can resume. /downloads is that count
-// as one number, for the homepage. /waitlist adds an address to the Windows waitlist in the same
-// database, and /crash keeps the crash reports installed copies send (src/main/crash-reports.ts).
-// /t/v1 takes the app's usage events (src/main/analytics.ts) and passes the ones it knows on to
-// PostHog, so where they are kept can change here without a new app; update feed requests are
-// counted the same way. Everything else is the static site in dist/ (with dist/404.html for
-// pages that don't exist); its videos are sent in parts too, and /install.sh, the Linux install
-// script, is sent as plain text. /crash, /waitlist and /t/v1 refuse an address that sends more
-// than the limits in wrangler.jsonc allow; downloads and feed requests past a limit are still
-// sent, just not counted. /crash and /t/v1 also take only so much in a day, from everyone, and
-// nothing a web page sends.
+// as one number, for the homepage. /crash keeps the crash reports installed copies send
+// (src/main/crash-reports.ts) in the same database. /t/v1 takes the app's usage events
+// (src/main/analytics.ts) and passes the ones it knows on to PostHog, so where they are kept can
+// change here without a new app; update feed requests are counted the same way. Everything else is
+// the static site in dist/ (with dist/404.html for pages that don't exist); its videos are sent in
+// parts too, and /install.sh, the Linux install script, is sent as plain text. /crash and /t/v1
+// refuse an address that sends more than the limits in wrangler.jsonc allow; downloads and feed
+// requests past a limit are still sent, just not counted. /crash and /t/v1 also take only so much
+// in a day, from everyone, and nothing a web page sends.
 
 /**
  * The direct downloads served at /download/<key>, mapped to the attachment filename browsers
@@ -66,7 +65,6 @@ const DIRECT_DOWNLOADS = new Map([
  *   USAGE_SLOW_LIMITER?: RateLimit
  *   CRASH_LIMITER?: RateLimit
  *   CRASH_SLOW_LIMITER?: RateLimit
- *   WAITLIST_LIMITER?: RateLimit
  *   COUNT_LIMITER?: RateLimit
  * }} Env
  * @typedef {{ waitUntil(promise: Promise<unknown>): void }} Context
@@ -84,7 +82,6 @@ export default {
     const filename = direct ? DIRECT_DOWNLOADS.get(direct) : undefined
     if (direct && filename) return newest(request, env, ctx, direct, filename)
     if (url.pathname === '/downloads') return countedDownloads(request, env, ctx)
-    if (url.pathname === '/waitlist' && request.method === 'POST') return waitlist(request, env)
     if (url.pathname === '/crash' && request.method === 'POST') return crash(request, env)
     if (url.pathname === '/t/v1' && request.method === 'POST') return usage(request, env, ctx)
     const file = url.pathname.match(/^\/releases\/([\w.-]+)$/)?.[1]
@@ -311,40 +308,6 @@ function protect(/** @type {Headers} */ headers) {
   headers.set('x-content-type-options', 'nosniff')
   headers.set('x-frame-options', 'DENY')
   headers.set('referrer-policy', 'strict-origin-when-cross-origin')
-}
-
-// The form only sends windows now. Linux is out, but a page cached from before it still
-// offers linux, and that address is kept too.
-const PLATFORMS = new Set(['windows', 'linux'])
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-
-/**
- * Adds an address to the waitlist. The page's script asks for JSON; without the script, the
- * form posts here and goes back to the page, where #waitlist-joined shows the confirmation.
- * @param {Request} request @param {Env} env
- */
-async function waitlist(request, env) {
-  if (!(await underLimit(env.WAITLIST_LIMITER, 'waitlist', request))) return tooMany()
-  const json = request.headers.get('accept')?.includes('application/json')
-  const form = await request.formData().catch(() => null)
-  const email = String(form?.get('email') ?? '').trim()
-  const platform = String(form?.get('platform') ?? '')
-  // A field people don't see: a bot that fills it in gets the usual answer and is not saved.
-  const bot = String(form?.get('website') ?? '') !== ''
-  if (email.length > 254 || !EMAIL.test(email) || !PLATFORMS.has(platform)) {
-    return json
-      ? Response.json({ ok: false, error: 'Enter a valid email address.' }, { status: 400 })
-      : new Response('Enter a valid email address.', { status: 400 })
-  }
-  if (!bot) {
-    await env.DB.prepare(
-      'INSERT INTO waitlist (email, platform, country, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (email) DO NOTHING',
-    )
-      .bind(email, platform, country(request), now())
-      .run()
-  }
-  if (json) return Response.json({ ok: true })
-  return Response.redirect(new URL('/#waitlist-joined', request.url).toString(), 303)
 }
 
 /** The app's report is a few kilobytes; anything much larger isn't one. */

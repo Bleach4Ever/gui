@@ -12,9 +12,10 @@
   },
   // Gui's builds and update feed, published by scripts/release.sh.
   "r2_buckets": [{ "binding": "RELEASES", "bucket_name": "gui-releases" }],
-  // The Windows and Linux waitlist, a row for each counted download, and /downloads reads the total.
+  // A row for each counted download, and /downloads reads the total.
   // Crash reports, and how many usage events and update checks each day had. A new file in
-  // migrations/ is applied (`bun run migrate`) before the worker that needs it is deployed.
+  // migrations/ is applied (`bun run migrate`) before the worker that needs it is deployed; one
+  // that drops a table, after the worker that no longer uses it is.
   "d1_databases": [
     {
       "binding": "DB",
@@ -52,12 +53,6 @@
       "name": "CRASH_SLOW_LIMITER",
       "namespace_id": "7001006",
       "simple": { "limit": 2, "period": 60 }
-    },
-    // /waitlist: a person signs up once.
-    {
-      "name": "WAITLIST_LIMITER",
-      "namespace_id": "7001003",
-      "simple": { "limit": 10, "period": 60 }
     },
     // Download and update-feed counts. Past this an address is still sent the file, just not counted.
     { "name": "COUNT_LIMITER", "namespace_id": "7001004", "simple": { "limit": 10, "period": 60 } }

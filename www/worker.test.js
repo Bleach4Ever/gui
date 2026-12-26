@@ -15,9 +15,12 @@ import worker from './worker.js'
 
 const migrations = async () =>
   Promise.all(
-    ['0001_waitlist_downloads.sql', '0002_crashes.sql', '0003_daily_totals.sql'].map((name) =>
-      Bun.file(new URL(`./migrations/${name}`, import.meta.url)).text(),
-    ),
+    [
+      '0001_waitlist_downloads.sql',
+      '0002_crashes.sql',
+      '0003_daily_totals.sql',
+      '0004_drop_waitlist.sql',
+    ].map((name) => Bun.file(new URL(`./migrations/${name}`, import.meta.url)).text()),
   )
 
 /** @type {SQLite} */
@@ -962,41 +965,6 @@ test('the update feed is served when counting it fails, and counts nothing witho
   expect(await sent()).toEqual([])
 })
 
-/** @param {Record<string, string>} fields A form, and the address it comes from as `ip`. */
-const signUp = ({ ip, ...fields }) => {
-  const body = new FormData()
-  for (const [key, value] of Object.entries(fields)) body.set(key, value)
-  return worker.fetch(
-    new Request('https://usegui.com/waitlist', {
-      method: 'POST',
-      body,
-      headers: { accept: 'application/json', ...(ip ? { 'cf-connecting-ip': ip } : {}) },
-    }),
-    env,
-    ctx,
-  )
-}
-
-test('/waitlist keeps a Windows address, the only platform the page offers', async () => {
-  const response = await signUp({ email: 'qa@example.invalid', platform: 'windows' })
-  expect(await response.json()).toEqual({ ok: true })
-  expect(db.query('SELECT email, platform FROM waitlist').all()).toEqual([
-    { email: 'qa@example.invalid', platform: 'windows' },
-  ])
-})
-
-test('/waitlist still keeps linux from a page cached before Linux came out', async () => {
-  const response = await signUp({ email: 'old@example.invalid', platform: 'linux' })
-  expect(await response.json()).toEqual({ ok: true })
-  expect(db.query('SELECT platform FROM waitlist').all()).toEqual([{ platform: 'linux' }])
-})
-
-test('/waitlist refuses another platform', async () => {
-  const response = await signUp({ email: 'qa@example.invalid', platform: 'mac' })
-  expect(response.status).toBe(400)
-  expect(db.query('SELECT * FROM waitlist').all()).toEqual([])
-})
-
 test("every failure and framework the app can send is on the site's lists", async () => {
   posthog()
   env.POSTHOG_KEY = 'phc_test'
@@ -1458,15 +1426,6 @@ test('update checks stop counting at 100000 a day, and the feed is still sent', 
   expect(total('update_check')).toBe(100_000)
 })
 
-test('/waitlist refuses an address past its limit with a bare 429 and keeps nothing', async () => {
-  env.WAITLIST_LIMITER = limiter(1)
-  expect((await signUp({ email: 'a@example.invalid', platform: 'windows' })).status).toBe(200)
-  const refused = await signUp({ email: 'b@example.invalid', platform: 'windows' })
-  expect(refused.status).toBe(429)
-  expect(await refused.text()).toBe('')
-  expect(db.query('SELECT email FROM waitlist').all()).toEqual([{ email: 'a@example.invalid' }])
-})
-
 const batchOf = (/** @type {number} */ n) => ({
   installId: INSTALL,
   events: Array.from({ length: n }, () => ({ event: 'canvas_created', at: Date.now() })),
@@ -1493,16 +1452,16 @@ test('/t/v1 counts events toward the limit, and past it says 429 and sends nothi
 })
 
 test('an IPv6 address is limited by its /64, however it is written', async () => {
-  env.WAITLIST_LIMITER = limiter(100)
+  env.CRASH_LIMITER = limiter(100)
   for (const ip of ['2001:db8:0:1::1', '2001:0DB8:0000:0001:ffff::9', '2001:db8::1', '::1']) {
-    await signUp({ email: 'a@example.invalid', platform: 'windows', ip })
+    await report(CRASH, { 'cf-connecting-ip': ip })
   }
-  const keys = env.WAITLIST_LIMITER.calls.map((call) => call.key)
+  const keys = env.CRASH_LIMITER.calls.map((call) => call.key)
   expect(keys).toEqual([
-    'waitlist:2001:db8:0:1::/64',
-    'waitlist:2001:db8:0:1::/64',
-    'waitlist:2001:db8:0:0::/64',
-    'waitlist:0:0:0:0::/64',
+    'crash:2001:db8:0:1::/64',
+    'crash:2001:db8:0:1::/64',
+    'crash:2001:db8:0:0::/64',
+    'crash:0:0:0:0::/64',
   ])
 })
 
