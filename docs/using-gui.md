@@ -72,6 +72,7 @@ Nothing runs until you approve it. The first time you open a project, Gui shows 
 
 - For a fresh clone, Gui offers to install missing dependencies and create `.env.local` from `.env.example`.
 - Plain HTML folders (`index.html` at the root with no `package.json` dev script) are served by Gui's built-in static server and reload automatically as files change, without needing Node.js.
+- If your app needs a newer Node.js than yours (its framework, `engines`, `.nvmrc`, or `.node-version` says so), Gui runs that app on its own copy of Node.js and leaves yours as it is.
 - If a project has no lockfile and names no package manager, Gui uses npm, or Bun if your computer has Bun and no Node.js.
 - In a monorepo, Gui asks which app to preview (or selects it automatically if you open an app subfolder like `shape/website`).
 - A linked git worktree starts with its main checkout's start command, monorepo app, Ask/Auto mode, preview target (web or iPhone), ruler guides, and, until it has a chat of its own, agent. Changes you make there stay in that worktree, and Gui still asks before running a new worktree's scripts.

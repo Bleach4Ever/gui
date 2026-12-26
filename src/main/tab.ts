@@ -176,7 +176,7 @@ import { describeTurns } from './mcp-app-tools'
 import { startMcpServer } from './mcp-server'
 import { NODE } from './node-paths'
 import { nodeRuntime } from './node-runtime'
-import { nodeRanges, nodeVersionIn, oldestAllowed, wantsGuiNode } from './node-version'
+import { olderNode, oldestAllowed } from './node-version'
 import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedback'
 import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
@@ -6013,9 +6013,8 @@ export class ProjectTab implements ChatPanelOwner {
         return
       }
       // The user's Node.js may be older than the project says it needs: then it runs on Gui's.
-      const pathFirst = needsNode(project, installs)
-        ? await this.guiNodeFor(project, devServer)
-        : null
+      const onNode = needsNode(project, installs)
+      const pathFirst = onNode ? await this.guiNodeFor(project, devServer) : null
       if (devServer !== this.resources.devServer || pathFirst === 'installing') return
       devServer.setPathFirst(pathFirst)
       if (this.state.setup?.node) this.patchSetup({ node: null })
@@ -6039,6 +6038,12 @@ export class ProjectTab implements ChatPanelOwner {
       if (devServer !== this.resources.devServer) return
       this.watchStartFiles(project)
       const installed = installs.length === 0 || (await this.install(devServer, project, installs))
+      // Only now is the framework here to say what it needs: a later version may ask for more.
+      if (onNode && installed && installs.length > 0 && !pathFirst) {
+        const newer = await this.guiNodeFor(project, devServer)
+        if (devServer !== this.resources.devServer || newer === 'installing') return
+        devServer.setPathFirst(newer)
+      }
       // From now on a change to what it starts from restarts it; an install's own changes
       // to the lockfile came before this.
       const signature = await startSignature(project)
@@ -6066,8 +6071,8 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
-   * Gui's Node.js `bin` folder when the project states the Node.js it needs (`engines.node`),
-   * the user's doesn't meet it and Gui's does (`wantsGuiNode`); null to run it as it is.
+   * Gui's Node.js `bin` folder when the project, or the framework it starts with, needs a newer
+   * Node.js than the user's and Gui's will do (`olderNode`); null to run it as it is.
    * 'installing' when Gui's isn't there yet: it downloads, with its card, and once it's
    * ready the project is set up again (`onNodeRuntime`).
    */
@@ -6075,10 +6080,9 @@ export class ProjectTab implements ChatPanelOwner {
     project: ProjectInfo,
     devServer: DevServer,
   ): Promise<string | null | 'installing'> {
-    const ranges = await nodeRanges(project.root, project.appDir)
-    if (ranges.length === 0) return null
-    const has = await nodeVersionIn(appRoot(project), await getShellEnv())
-    if (has === null || !wantsGuiNode(ranges, has, NODE.version)) return null
+    const older = await olderNode(project, await getShellEnv(), NODE.version)
+    if (!older) return null
+    const { ranges, has } = older
     console.log(
       `[gui] the project needs Node.js ${ranges.join(' and ')}, ${THIS_COMPUTER} has ${has}: using Gui's ${NODE.version}`,
     )
