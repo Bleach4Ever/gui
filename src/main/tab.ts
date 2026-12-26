@@ -6067,7 +6067,12 @@ export class ProjectTab implements ChatPanelOwner {
       if (outside?.devServer === devServer && outside.start === startKey(project)) {
         const up = await anyLoopbackOpen(portOf(outside.url))
         if (devServer !== this.resources.devServer) return
-        if (up) return await devServer.attach(outside.url, null, true)
+        if (up) {
+          // Trust may have been taken back since it was first shown.
+          if (!(await this.confirmFolder(project, agreed))) return
+          if (devServer !== this.resources.devServer) return
+          return await devServer.attach(outside.url, null, true)
+        }
       }
       this.outsideApp = null
       const installs = project.devCommand ? await this.installsFor(project) : []
