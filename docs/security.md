@@ -62,7 +62,7 @@ When your app already runs outside Gui, **Stop it and start here** can end it (`
 Agents access Gui's preview tools over a loopback MCP server that requires a token generated for each project opening and rejects unrecognized `Host` headers.
 
 - Page tools act on your app at its local address, or on a public website the agent opens (`preview_open_website`, or `canvas_screenshot_url` in a canvas), which asks first in **Ask** mode.
-- Agents whose own settings control what they ask (Amp, fx, Kiro, OpenCode, and Pi) are not offered `preview_open_website`, because Gui cannot force them to ask first.
+- Agents whose own settings control what they ask (Amp, fx, Kiro, OpenCode, and Pi) are offered neither of those two, because Gui cannot force them to ask first.
 - Public websites load in a view with no preload, inside a separate signed-out in-memory session that is wiped when closed. Only public addresses are allowed, with no permissions, downloads, or form posts.
 - Everything returned from a page or dev server (element data, console output, logs) is fenced and marked as untrusted, the same as selected-element context.
 - Claude's preview tools are pre-allowed by exact name, except the two website-opening tools (which carry a Claude `ask` rule so **Ask** mode leaves them to you). Nothing is auto-approved by matching a tool's title.

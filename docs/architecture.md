@@ -199,7 +199,7 @@ Agents are instructed to edit, view, exercise, and recheck before replying; resu
 - The board (`src/renderer/src/board/`) pairs a WebGL2 canvas with a DOM overlay ([webgl-board/README.md](webgl-board/README.md)):
   - `surface.tsx` draws on demand (at most once per frame); `scene.ts` emits quads and overlay culling/name-fit state; `gl/renderer.ts` renders via `backend.ts`; `draw-plan.ts`, `textures.ts`, and `sharp-textures.ts` manage per-width textures (decoded from a 360 px copy for small widths, under a byte budget, swapped 120 ms after zoom rests, never blank); `theme.ts` reads CSS variables. Missing WebGL2 or a context lost for >5 s shows an unavailable message (no DOM fallback).
   - `board.tsx` coordinates `use-camera.ts` and gestures through pure modules (`camera.ts` using `src/shared/coords.ts`, `gestures.ts`, `keys.ts`, `scene.ts`), `intents.ts` (sole `window.gui` caller), `view.ts` (toolbar zoom/tool sync), and `overlay.tsx` (DOM names, rename fields, live region, transparent `[data-frame]` `option` tiles with `data-thumb` and `aria-activedescendant`, resize grip).
-- Agents receive a canvas preamble, frame summary block, and tools: `canvas_list_frames`, `canvas_create_frame`, `canvas_duplicate_frames`, `canvas_arrange_frames`, `canvas_delete_frames`, `canvas_screenshot`, `canvas_section`, `canvas_screenshot_url`, and `canvas_open_frame`.
+- Agents receive a canvas preamble, frame summary block, and tools: `canvas_list_frames`, `canvas_create_frame`, `canvas_duplicate_frames`, `canvas_arrange_frames`, `canvas_delete_frames`, `canvas_screenshot`, `canvas_section`, `canvas_screenshot_url` (asks first in Ask mode; omitted for `ownPermissions` agents), and `canvas_open_frame`.
 
 ## Errors
 
