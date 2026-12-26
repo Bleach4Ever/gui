@@ -11,7 +11,10 @@ import { fenceUntrusted } from './prompt'
 export const REPORT_LOG_LINES = 150
 
 const ESC = '\u001b'
-const ANSI = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^\u0007]*(?:\u0007|${ESC}\\\\)`, 'g')
+const ANSI = new RegExp(
+  `${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^\u0007${ESC}]*(?:\u0007|${ESC}\\\\)`,
+  'g',
+)
 
 /** Project text in a line of Gui's own: one line, so it can't fake structure. */
 const oneLine = (value: string) => value.replace(/\s+/g, ' ').trim()

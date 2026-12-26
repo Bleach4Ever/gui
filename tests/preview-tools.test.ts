@@ -634,6 +634,24 @@ describe('dev server output is cut to fit', () => {
     expect(tail).toMatch(/^…\[\d+ earlier lines left out\]/)
     expect(tail.endsWith(lines[399])).toBe(true)
   })
+
+  test('terminal links and titles go, and everything between them stays', () => {
+    for (const end of ['\u0007', '\u001b\\']) {
+      const link = (url: string) => `\u001b]8;;${url}${end}${url}\u001b]8;;${end}`
+      const logs = [
+        `\u001b]0;my app${end}Server at ${link('http://localhost:8000')}, ${link('http://localhost:8000/docs')}`,
+        "ModuleNotFoundError: No module named 'flask'",
+        `Help: ${link('https://example.com')}`,
+        // Stopped halfway through a link: nothing before it is lost.
+        '\u001b]8;;http://localhost',
+      ].join('\r\n')
+      expect(logTail(logs, 10).split('\n').slice(0, 3)).toEqual([
+        'Server at http://localhost:8000, http://localhost:8000/docs',
+        "ModuleNotFoundError: No module named 'flask'",
+        'Help: https://example.com',
+      ])
+    }
+  })
 })
 
 describe('preview_wait', () => {

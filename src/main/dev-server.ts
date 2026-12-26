@@ -60,7 +60,10 @@ const ATTACH_LOG_TAIL_BYTES = 64 * 1024
 /** Polling cadence for an attached server's optional log file (ms). */
 const ATTACH_LOG_POLL_MS = 500
 const ESC = '\u001b'
-const ANSI = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^\u0007]*(?:\u0007|${ESC}\\\\)`, 'g')
+const ANSI = new RegExp(
+  `${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^\u0007${ESC}]*(?:\u0007|${ESC}\\\\)`,
+  'g',
+)
 const LOCAL_URL =
   /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|[\w-]+\.localhost)(?::\d{2,5})?[^\s'"]*/g
 /** What comes before the address in a dev server's banner: `➜  Local:   `, `┃ Local    `. */

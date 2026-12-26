@@ -87,6 +87,11 @@ async function starting() {
       inner.onData(`${line}\r\n`)
       await settled()
     },
+    /** Output as it arrives, which can be cut anywhere. */
+    piece: async (text: string) => {
+      inner.onData(text)
+      await settled()
+    },
   }
 }
 
@@ -147,6 +152,32 @@ test('one printed under another name is asked itself, at once', async () => {
   expect(server.found()).toBe('http://127.0.0.1:8000/')
   expect(asked).toHaveLength(2)
 })
+
+/** An address you can click in a terminal; `end` is one of the two ways to end its parts. */
+const link = (url: string, end: string) => `\u001b]8;;${url}${end}${url}\u001b]8;;${end}`
+
+for (const [name, end] of [
+  ['a bell', '\u0007'],
+  // As FastAPI prints its address.
+  ['ESC \\', '\u001b\\'],
+]) {
+  test(`one printed as a terminal link ending in ${name} is read like any other`, async () => {
+    const server = await starting()
+    listening = [listener(8000)]
+    await server.print(`Server started at ${link('http://127.0.0.1:8000', end)}`)
+    expect(asked.at(-1)?.url).toBe('http://127.0.0.1:8000/')
+    await asked.at(-1)?.answer('page')
+    expect(server.found()).toBe('http://127.0.0.1:8000/')
+  })
+
+  test(`so is one that arrives in pieces, ending in ${name}`, async () => {
+    const server = await starting()
+    listening = [listener(8000)]
+    const whole = `Server started at ${link('http://127.0.0.1:8000', end)}\r\n`
+    for (const piece of whole.match(/.{1,7}/gs) ?? []) await server.piece(piece)
+    expect(asked.at(-1)?.url).toBe('http://127.0.0.1:8000/')
+  })
+}
 
 test('an answer over http says nothing about https on the same port', async () => {
   const server = await starting()
