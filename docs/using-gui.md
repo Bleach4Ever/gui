@@ -279,7 +279,7 @@ A canvas is a freeform workspace for designing pages without a project folder or
 
 Double-click a frame (or press Return) to open it live in the preview at its exact size, where design mode (⌘D), viewports, screenshots, and agent preview tools work just like in a project. Click **Canvas** or press Esc to go back.
 
-You can also ask the agent to screenshot a public website as a reference (`"make it feel like linear.app"`). Gui captures it in a hidden, signed-out window and can save it into the canvas's `assets/` folder.
+You can also ask the agent to screenshot a public website as a reference (`"make it feel like linear.app"`). Gui captures it in a hidden, signed-out window and can save it into the canvas's `assets/` folder. Amp, fx, Kiro, OpenCode, and Pi can't do this, because Gui can't make them ask you first.
 
 ### Exporting, git, and turning into a project
 
