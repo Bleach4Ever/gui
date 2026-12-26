@@ -141,7 +141,7 @@ Switching a project between **Ask** and **Auto** sets the agent's own permission
 When an agent requests approval (`src/main/auto-approve.ts`):
 
 - **Auto** grants one-time approval for commands, fetches, reads/edits anywhere, sensitive files, websites, and agent-flagged checks. It never picks "always allow", and still leaves to you agent questions, Claude plan approvals (mode switches), and requests with only an "always allow" option. Commands are not sandboxed. Each agent's Auto mode preserves its own safety reviewer/sandbox (never Claude Bypass permissions, Codex/jcode Full access, or Muse Allow all).
-- **Ask** approves edits to ordinary project source files and prompts in chat for everything else: commands, files outside the project, sensitive files (build/tool/deploy configs, dotfiles, manifests/lockfiles, scripts, Dockerfiles, git hooks), and anything the agent flags.
+- **Ask** approves edits to ordinary project source files and prompts in chat for everything else: commands, files outside the project, sensitive files (build/tool/deploy configs, dotfiles, manifests/lockfiles, scripts, Dockerfiles, git hooks, agent instructions such as `AGENTS.md`), and anything the agent flags.
 
 ## Skills and slash commands
 

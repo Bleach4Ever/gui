@@ -177,7 +177,7 @@ With Claude Code and Codex, you can also steer an active reply mid-turn:
 Use the Auto/Ask button in the composer (or press ⇧⌘A) to switch how Gui handles agent permission requests. Each project keeps its own setting.
 
 - **Auto** (default) approves each agent request once, never "always allow", covering edits, commands, reads, and opening websites. Your agent still asks its own questions, Claude Code still asks for plan approval, and Gui asks before changing start scripts.
-- **Ask** approves edits to ordinary source files in your project and asks you in chat before running commands, touching files outside the project, editing sensitive config, lockfile, or script files, or opening websites. Press ⌘↩ to allow or ⌘⌫ to deny. After answering two requests in one turn, the next card offers **Turn on Auto**.
+- **Ask** approves edits to ordinary source files in your project and asks you in chat before running commands, touching files outside the project, editing sensitive config, lockfile, or script files or the instructions agents go by (such as `AGENTS.md`), or opening websites. Press ⌘↩ to allow or ⌘⌫ to deny. After answering two requests in one turn, the next card offers **Turn on Auto**.
 
 Amp, fx, Kiro, OpenCode, and Pi use their own settings to decide when to ask, so the composer shows their name instead of Auto/Ask. When they do ask, Auto approves and Ask prompts you.
 
