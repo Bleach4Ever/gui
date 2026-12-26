@@ -561,7 +561,8 @@ assert.equal(draftsTyped, 0)
 typeDraft(useChat.getState().draft.tr.setMeta('moved', true))
 assert.equal(draftsTyped, 0)
 const realNow = performance.now
-let now = realNow.call(performance)
+// A whole number: 900 and 100 added to a fraction can come out a hair under 1000.
+let now = Math.ceil(realNow.call(performance))
 performance.now = () => now
 type('!')
 now += 900
