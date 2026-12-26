@@ -6,6 +6,7 @@ import type { IPty } from 'node-pty'
 import type { OutputChunk } from '../shared/ipc'
 import { IS_WINDOWS } from '../shared/platform'
 import type { DevServerState, ExpoStart } from '../shared/types'
+import type { AppStartCause } from './analytics-queue'
 import {
   type AddressCandidate,
   findInterval,
@@ -37,6 +38,7 @@ import { endProcessGroups } from './process-groups'
 import { realRelative } from './project'
 import { isOwnApp, RefusalReader } from './running-app'
 import { getShellEnv, loginShellPath } from './shell-env'
+import { causeOfExit, causeOfLine } from './start-cause'
 import { assertSafeLogPath, validateStartCommandUrl } from './start-commands'
 import { CauseReader } from './startup'
 import { StaticServer } from './static-server'
@@ -129,6 +131,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   }
   /** This run's output, read for the app being up already outside Gui */
   private refusal = new RefusalReader()
+  /** The first cause of a failure this run's or install's output named, for usage data */
+  private sign: AppStartCause | null = null
   /** Whether this run's output says a package is installed for another system */
   private otherSystem = false
   /**
@@ -532,12 +536,18 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     })
   }
 
+  /** Why the last start or install failed, as usage data names it: nothing of what it printed. */
+  failureCause(exitCode = this.state.exitCode): AppStartCause {
+    return causeOfExit(exitCode, this.state.alreadyRunning ? 'already_running' : this.sign)
+  }
+
   /** The server can't start (`message` says why): stopped, with the reason as its last line. */
   fail(message: string) {
     if (this.proc || this.staticServer || this.staticPending || this.disposed) return
     this.stopAttachTimers()
     this.run++
     this.write(`${ESC}[31m${message}${ESC}[0m\r\n`)
+    this.sign = causeOfLine(message)
     this.pendingLastLine = null
     this.update({
       status: 'exited',
@@ -738,6 +748,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.stopping = false
     this.task = task
     this.partial = ''
+    this.sign = null
     this.write(`\r\n${ESC}[2m$ ${command}${ESC}[0m\r\n`)
     // `call`, since without it a launcher with a line after its program (`@endlocal`, `echo`,
     // `goto :eof`) ends with 0 even when the program failed.
@@ -782,6 +793,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.partial = (parts.pop() ?? '').slice(-8000)
     const lines = parts.map((line) => stripAnsi(line).replace(SPINNER, '').trim()).filter(Boolean)
     for (const line of lines) {
+      this.sign ??= causeOfLine(line)
       this.cause.read(line)
     }
     // Install output isn't a problem with the app.

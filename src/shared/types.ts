@@ -382,6 +382,13 @@ export interface ChatSummary {
 
 export type DevServerStatus = 'idle' | 'starting' | 'running' | 'exited'
 
+/**
+ * Exit codes of a start command that was interrupted or terminated (SIGINT, SIGTERM: 128 + the
+ * signal, as shells and package managers report it): something outside Gui stopped the app
+ * (Ctrl-C in another terminal, `kill`).
+ */
+export const STOPPED_OUTSIDE = [130, 143]
+
 export interface DevServerState {
   status: DevServerStatus
   command: string | null

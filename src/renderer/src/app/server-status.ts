@@ -1,11 +1,5 @@
-import { isAttachedProject, type WindowState } from '../../../shared/types'
+import { isAttachedProject, STOPPED_OUTSIDE, type WindowState } from '../../../shared/types'
 import type { Status } from '../lib/status'
-
-/**
- * Interrupted or terminated (SIGINT, SIGTERM: 128 + the signal, as shells and package managers
- * report it): something outside Gui stopped the app (Ctrl-C in another terminal, `kill`).
- */
-const STOPPED_OUTSIDE = [130, 143]
 
 /** The dev server was stopped from outside Gui: not a crash, but the preview won't update. */
 export function stoppedOutside(state: WindowState) {

@@ -132,7 +132,7 @@ import { agentHealth } from './agent-status'
 import { AgentViewport, viewportForWidth } from './agent-viewport'
 import { declaresOwnPermissions } from './agents'
 import { track } from './analytics'
-import type { AppStartFailure } from './analytics-queue'
+import type { AppStartCause, AppStartFailure } from './analytics-queue'
 import { portOf } from './app-address'
 import { AppWait, nothingAnswered } from './app-wait'
 import { isAutoApprove, setAutoApprove as saveAutoApprove } from './auto-approve'
@@ -3409,7 +3409,8 @@ export class ProjectTab implements ChatPanelOwner {
     if (state.alreadyRunning) this.problems.clearServer()
     // Ended before the app came up: its command exited, or couldn't be run at all.
     if (state.status === 'exited' && was === 'starting') {
-      this.countStartFailure(state.exitCode === null ? 'other' : 'exited')
+      const cause = this.resources.devServer?.failureCause() ?? 'other'
+      this.countStartFailure(state.exitCode === null ? 'other' : 'exited', cause)
     }
     // Its page on screen: the card that says it stopped/waiting comes with the picture of the page.
     if (
@@ -6060,7 +6061,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (devServer !== this.resources.devServer) return
       if (missing) {
         this.missingCommand = true
-        this.countStartFailure('command_missing')
+        this.countStartFailure('command_missing', 'tool_missing')
         return devServer.fail(missing)
       }
       await devServer.start(project.devCommand, project.custom?.url ?? null, project.expo)
@@ -6166,7 +6167,7 @@ export class ProjectTab implements ChatPanelOwner {
         devServer.print(missing)
         this.patchSetup({ dependencies: 'failed' })
         this.missingCommand = true
-        this.countStartFailure('command_missing')
+        this.countStartFailure('command_missing', 'tool_missing')
         return false
       }
       // Marked as not installed until it succeeds: an install cut short leaves a partial
@@ -6194,7 +6195,10 @@ export class ProjectTab implements ChatPanelOwner {
       if (result !== 0) {
         this.patchSetup({ dependencies: 'failed' })
         // Null is a stopped install (or one that couldn't run), not one that failed.
-        if (result !== null) this.countStartFailure('install_failed')
+        if (result !== null) {
+          const code = result === 'timeout' ? null : result
+          this.countStartFailure('install_failed', devServer.failureCause(code))
+        }
         return false
       }
       try {
@@ -6409,11 +6413,11 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** The user's app didn't start: counted once per reason each time the project is opened. */
-  private countStartFailure(reason: AppStartFailure) {
+  private countStartFailure(reason: AppStartFailure, cause: AppStartCause) {
     const counted = this.resources.startFailures
     if (counted.has(reason)) return
     counted.add(reason)
-    track('app_start_failed', { reason })
+    track('app_start_failed', { reason, cause })
   }
 
   private patchSetup(patch: Partial<ProjectSetup>) {
