@@ -544,11 +544,12 @@ async function asGitHub(base: string, mine: string, served: GitRemote) {
     socket.write('HTTP/1.1 200 OK\r\n\r\n')
     through(socket, port)
   })
-  const { own, set } = userConfig(base)
-  set('http.proxy', `http://127.0.0.1:${await listen(proxy)}`)
-  set('http.sslCAInfo', cert)
+  const user = userConfig(base)
+  const address = `http://127.0.0.1:${await listen(proxy)}`
+  user.set('http.proxy', address)
+  user.set('http.sslCAInfo', cert)
   git(mine, 'remote', 'set-url', 'origin', 'https://github.com/remote.git')
-  return { visits, own }
+  return { ...user, visits, cert, proxy: address }
 }
 
 describe('checking a private repository unasked', () => {
@@ -679,7 +680,120 @@ describe('checking a private repository unasked', () => {
   })
 })
 
-/** The real ssh reads a config of the test's, and never connects: this one does as a server would. */
+describe('a click on a private repository', () => {
+  /** `mine` is on GitHub, where the user has a sign-in saved, and there's a commit to get. */
+  async function signedIn() {
+    const clones = makeClones()
+    const served = await clones.serve()
+    const { mine, base } = clones
+    const github = await asGitHub(base, mine, served)
+    const saved = join(base, 'saved')
+    writeFileSync(saved, 'https://me:right@github.com\n')
+    github.set('credential.helper', `store --file=${saved}`)
+    clones.push({ 'page.html': 'two' })
+    served.lock('right')
+    return { ...clones, ...github, served }
+  }
+
+  unixTest('stops where the project’s own config says how GitHub is checked', async () => {
+    const { base, mine, own, set, unset, visits, cert } = await signedIn()
+    git(mine, 'config', 'extensions.worktreeConfig', 'true')
+    git(mine, 'config', 'include.path', 'included')
+    const before = [head(mine), refs(mine), files(mine)]
+    const stopped = async (host = 'GitHub') => {
+      const outcome = await pullFastForward(mine, own)
+      expect(outcome).toEqual({
+        ok: false,
+        message: NOT_GOT,
+        detail: `This project’s git settings change how Gui checks that it’s really talking to ${host}, so Gui didn’t sign in. Nothing in your files changed.\n\nPull in a terminal if you trust those settings.`,
+      })
+      expect(visits).toEqual([])
+    }
+    for (const [key, value] of [
+      ['http.sslVerify', 'false'],
+      ['http.https://github.com/.sslVerify', ''],
+      ['http.sslCAInfo', cert],
+      ['http.sslCAPath', base],
+      ['http.sslBackend', 'openssl'],
+      ['http.schannelCheckRevoke', 'false'],
+      ['http.pinnedPubkey', 'sha256//AAAA'],
+    ] as const) {
+      for (const where of [['--local'], ['--worktree'], ['--file', '.git/included']]) {
+        git(mine, 'config', ...where, key, value)
+        await stopped()
+        git(mine, 'config', ...where, '--unset', key)
+      }
+    }
+    git(mine, 'config', 'http.sslVerify', 'false')
+    for (const [url, host] of [
+      ['https://me@www.GitHub.com/me/app', 'GitHub'],
+      ['http://github.com/me/app.git', 'GitHub'],
+      ['https://gitlab.com/me/app.git', 'GitLab'],
+      ['https://bitbucket.org/me/app.git', 'Bitbucket'],
+    ] as const) {
+      git(mine, 'remote', 'set-url', 'origin', url)
+      await stopped(host)
+    }
+    // As the user's git rewrites the address.
+    git(mine, 'remote', 'set-url', 'origin', 'hub:remote.git')
+    set('url.https://github.com/.insteadOf', 'hub:')
+    await stopped()
+    unset('url.https://github.com/.insteadOf')
+    expect([head(mine), refs(mine), files(mine)]).toEqual(before)
+
+    git(mine, 'remote', 'set-url', 'origin', 'https://github.com/remote.git')
+    git(mine, 'config', '--unset', 'http.sslVerify')
+    expect(await pullFastForward(mine, own)).toEqual(GOT)
+  })
+
+  unixTest('goes through the project’s own proxy, and by the user’s settings', async () => {
+    const { mine, own, set, unset, push, proxy } = await signedIn()
+    // A company's proxy, set for this project only.
+    unset('http.proxy')
+    git(mine, 'config', 'http.proxy', proxy)
+    git(mine, 'config', 'http.proxyAuthMethod', 'basic')
+    git(mine, 'config', 'http.proxySSLCAInfo', 'ca.pem')
+    // Git checks unless it's told not to.
+    git(mine, 'config', 'http.sslVerify', 'true')
+    expect(await pullFastForward(mine, own)).toEqual(GOT)
+    git(mine, 'config', '--unset', 'http.sslVerify')
+    git(mine, 'config', 'remote.origin.proxy', proxy)
+    push({ 'page.html': 'three' })
+    expect(await pullFastForward(mine, own)).toEqual(GOT)
+    set('http.sslVerify', 'false')
+    set('http.schannelCheckRevoke', 'false')
+    push({ 'page.html': 'four' })
+    expect(await pullFastForward(mine, own)).toEqual(GOT)
+  })
+
+  unixTest('keeps the sign-in when another server sends git on to GitHub', async () => {
+    const { mine, own, push } = await signedIn()
+    const hop = createServer(({ url }, res) =>
+      res.writeHead(302, { location: `https://github.com${url}` }).end(),
+    )
+    await once(hop.listen(0, '127.0.0.1'), 'listening')
+    cleanups.push(() => hop.close())
+    const { port } = hop.address() as AddressInfo
+    git(mine, 'remote', 'set-url', 'origin', `http://127.0.0.1:${port}/remote.git`)
+    const direct = { ...own, NO_PROXY: '127.0.0.1' }
+    expect(await pullFastForward(mine, direct)).toEqual(GOT)
+    push({ 'page.html': 'three' })
+    git(mine, 'config', 'http.sslVerify', 'false')
+    const outcome = await pullFastForward(mine, direct)
+    expect(detail(outcome)).toContain("could not read Username for 'https://github.com'")
+    expect(read(mine, 'page.html')).toBe('two')
+  })
+
+  test('gets commits from any other server, however the project has it checked', async () => {
+    const { mine, push, serve } = makeClones()
+    await serve()
+    push({ 'page.html': 'two' })
+    git(mine, 'config', 'http.sslVerify', 'false')
+    git(mine, 'config', 'http.sslCAInfo', 'company.pem')
+    expect(await pullFastForward(mine, env)).toEqual(GOT)
+  })
+})
+
 const SSH = '/usr/bin/ssh'
 
 describe.skipIf(WINDOWS || !existsSync(SSH))('checking over SSH unasked', () => {

@@ -263,6 +263,8 @@ In projects you trust, Gui looks for new commits by itself when you open the pro
 
 Everywhere else, and behind a proxy on your local network, the button counts what git last fetched, by you or your agent. The same goes for a project whose own git config names a proxy or certificates, and where git is told not to check certificates: your own settings for all projects are fine. A click always looks for newer commits first, signing in with your own git credentials.
 
+A click stops in one case, and says so: the branch is on GitHub, GitLab or Bitbucket over HTTPS, and the project's own git config changes how certificates are checked (`http.sslVerify`, `http.sslCAInfo` and the like). In such a project, git also gets none of the sign-ins your credential helpers have for those three. A proxy in the project's config is fine, and so is anything in your own settings.
+
 ## Canvases
 
 A canvas is a freeform workspace for designing pages without a project folder or dev server. Click **New canvas** (⌥⌘N) on the start screen and ask your agent for a page or several versions of one. Each frame is a single HTML file that you can move, resize, rename, and compare side by side.
