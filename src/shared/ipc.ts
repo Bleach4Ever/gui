@@ -135,6 +135,7 @@ export const Invoke = {
 
 /** Renderer → main, fire and forget */
 export const Send = {
+  cancelClone: 'project:cancel-clone',
   devServerStart: 'devserver:start',
   devServerStop: 'devserver:stop',
   devServerRestart: 'devserver:restart',
@@ -464,6 +465,12 @@ export interface GuiApi {
    * picks, then opens it. Rejects with a message to show; resolves if they cancel the picker.
    */
   cloneProject(repo: string): Promise<void>
+  /**
+   * Stops the clone this tab's form started, whichever kind and however far it is, and removes
+   * the folder it made. That clone's own call then resolves with nothing opened, or rejects if
+   * the folder had to stay.
+   */
+  cancelClone(): void
   /** Whether Gui asks for an account and has one, read without the network. */
   getAccount(): Promise<AccountState>
   onAccount(cb: (state: AccountState) => void): Unsubscribe

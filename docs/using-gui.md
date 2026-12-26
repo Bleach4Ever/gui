@@ -305,7 +305,7 @@ External agents act on Gui's front window while Gui is open and signed in:
 
 ## GitHub cloning
 
-Click **Clone…** (⇧⌘O) on the start screen to clone any repository by URL, or connect GitHub in **Settings → Connect → GitHub** to browse and clone your repositories, including private ones. Gui uses the GitHub connection only for cloning.
+Click **Clone…** (⇧⌘O) on the start screen to clone any repository by URL, or connect GitHub in **Settings → Connect → GitHub** to browse and clone your repositories, including private ones. **Cancel** or Escape stops a clone and removes the folder it was making. Gui uses the GitHub connection only for cloning.
 
 If you are building Gui from source and want GitHub OAuth cloning, you need to run the account service in `accounts/`. Cloning by URL works without it. See [accounts/README.md](../accounts/README.md).
 

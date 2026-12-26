@@ -123,13 +123,14 @@ import {
   removeAgentSkillFromSettings,
 } from './cli-install'
 import { cloneRepo, parseRepo } from './clone'
-import { errorReport, sendCrashReport, watchAppEnding } from './crash-reports'
+import { appEnding, errorReport, sendCrashReport, watchAppEnding } from './crash-reports'
 import { openExternal } from './desktop-open'
 import { applyDevFlags } from './dev-flags'
 import { developerTools } from './developer-tools'
 import { deviceUnavailable, lookForDevices } from './device/registry'
 import { diskOf, driveSilent, lookAtFolder, shared } from './folder-lookup'
 import { cloneGitHub } from './github'
+import { endHalfCopies, FolderStays, orStopped } from './half-copy'
 import { flushHistorySync } from './history'
 import {
   createLegacyRegistrar,
@@ -550,12 +551,39 @@ async function pickParent(target: ProjectWindow | undefined, title: string, butt
 }
 
 /** Asks where to put the repo, clones it there, and opens it. Cancelling the picker is fine. */
-async function cloneProject(target: ProjectWindow | undefined, input: string) {
+async function cloneProject(target: ProjectWindow, input: string) {
   const repo = parseRepo(input)
   if (!repo)
     throw new Error('Enter a GitHub repository, like owner/repo or its github.com address.')
-  const folder = await pickParent(target, `Clone ${repo.name} into…`, 'Clone Here')
-  if (folder) openSafely(target, await cloneRepo(repo, folder))
+  await cloneInto(target, `Clone ${repo.name} into…`, (folder, signal) =>
+    cloneRepo(repo, folder, signal),
+  )
+}
+
+/**
+ * Asks where a clone goes, has `copy` make it there, and opens it, all for the window's tab: its
+ * form's Cancel, or closing the tab, stops it wherever it is, and nothing more starts or opens.
+ */
+async function cloneInto(
+  target: ProjectWindow,
+  title: string,
+  copy: (folder: string, signal: AbortSignal) => Promise<string>,
+) {
+  const tab = target.activeTab
+  try {
+    await tab.clone(async (signal) => {
+      const folder = await orStopped(signal, pickParent(target, title, 'Clone Here'))
+      if (!folder) return
+      // Read ahead of the copy: right after Gui starts it can take seconds.
+      await orStopped(signal, getShellEnv())
+      // Opened in the step the copy is done, so a Cancel can't come between (`copyInto`).
+      openSafely(target, await copy(folder, signal))
+    })
+  } catch (error) {
+    // With the tab closed there's no form to say that the folder is still there.
+    if (!(error instanceof FolderStays) || allTabs().includes(tab) || appEnding()) throw error
+    dialog.showErrorBox('The copy’s folder is still there', error.message)
+  }
 }
 
 /** Asks where to put it, makes the folder there (with the template's files), and opens it. */
@@ -1266,8 +1294,10 @@ function registerIpc() {
     authorize: fromAppUi,
     clone: async (event, id) => {
       const target = windowFor(event)
-      const folder = await pickParent(target, 'Clone GitHub repository', 'Clone Here')
-      if (folder) openSafely(target, await cloneGitHub(id, folder))
+      if (!target) throw new IpcRequestError('forbidden', 'Clone from the start screen.')
+      await cloneInto(target, 'Clone GitHub repository', (folder, signal) =>
+        cloneGitHub(id, folder, signal),
+      )
     },
   })
   handleLegacy(Invoke.cloneProject, (event, repo: unknown) =>
@@ -1451,6 +1481,7 @@ function registerIpc() {
     windowFor,
   )
 
+  onWindow(Send.cancelClone, (win) => win.activeTab.cancelClone())
   // Starting it runs the project's command: from the window's chrome only (see `onDrawer`).
   onWindow(Send.devServerStart, (win) => win.activeTab.startDevServer())
   on(Send.devServerStop, (tab) => tab.stopDevServer())
@@ -2781,6 +2812,8 @@ function shutdown() {
   for (const win of allWindows()) win.destroy()
   // Terminals and dev servers stop in the background; nothing runs after this to finish it.
   finishEndingSync()
+  // A copy from GitHub not done yet is stopped, and its folder removed.
+  endHalfCopies()
   flushHistorySync()
   // A preference changed a moment ago may still be on its way to disk; after the windows,
   // which are the last thing that could change one.

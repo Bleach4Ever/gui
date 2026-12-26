@@ -160,6 +160,7 @@ import { createDriver, deviceUnavailable } from './device/registry'
 import { type DeviceSession, type OpenApp, openPage, showDevice } from './device/session'
 import { ExternalOpens, USER_GESTURES } from './external-opens'
 import { Guides } from './guides'
+import { CloneStopped } from './half-copy'
 import {
   chatReferences,
   claimHistoryFile,
@@ -635,6 +636,8 @@ export class ProjectTab implements ChatPanelOwner {
   /** Whether an agent (Gui's chat or an outside MCP client) is actively using the preview */
   private readonly presence: PreviewPresence
   private readonly panel: ChatPanel
+  /** The copies from GitHub under way that this tab's start screen asked for (`clone`) */
+  private readonly clones: AbortController[] = []
   /**
    * Where the preview is laid out, in the window: the view's bounds, except mid-morph, when
    * the view is out of sight. What picks, the chat's dodge and prompts measure against.
@@ -1519,6 +1522,27 @@ export class ProjectTab implements ChatPanelOwner {
       float: this.panel.float(),
       seen,
     }
+  }
+
+  /**
+   * Runs one copy from GitHub that this tab's start screen asked for. Cancel, or closing the
+   * tab, aborts its signal; a copy stopped that way ends here without an error.
+   */
+  async clone(run: (signal: AbortSignal) => Promise<void>) {
+    const copy = new AbortController()
+    this.clones.push(copy)
+    try {
+      await run(copy.signal)
+    } catch (error) {
+      if (!(error instanceof CloneStopped)) throw error
+    } finally {
+      this.clones.splice(this.clones.indexOf(copy), 1)
+    }
+  }
+
+  /** The form's Cancel. The newest copy is the form's: an older one's form is gone. */
+  cancelClone() {
+    this.clones.at(-1)?.abort()
   }
 
   /** True as soon as a project or remote preview starts opening, so a second open goes to a new tab. */
@@ -8496,6 +8520,7 @@ export class ProjectTab implements ChatPanelOwner {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    for (const copy of this.clones) copy.abort()
     if (this.zoomPatchTimer) clearTimeout(this.zoomPatchTimer)
     this.zoomPatchTimer = null
     this.zoomWanted = null

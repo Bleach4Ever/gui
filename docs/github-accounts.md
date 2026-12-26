@@ -17,7 +17,7 @@ The project owner has created the GitHub App and D1 database. Worker code, datab
 ## Component ownership
 
 - **`accounts/` Cloudflare Worker:** owns sign-in (WorkOS AuthKit), identities, sessions, token refresh, contact preferences, and per-clone repository credentials. D1 stores encrypted provider tokens and pending GitHub connections alongside hashed Gui session and attempt tokens. Server secrets stay in Cloudflare.
-- **Electron main process:** stores the device session in secure storage, validates canonical repository names, requests a fresh credential per clone, and passes git credentials via a temporary askpass script. Failed clones delete only the newly created destination folder, never an existing folder or remote repository.
+- **Electron main process:** stores the device session in secure storage, validates canonical repository names, requests a fresh credential per clone, and passes git credentials via a temporary askpass script. Failed and cancelled clones delete only the newly created destination folder (`half-copy.ts`), never an existing folder or remote repository.
 - **Renderer and previews:** the renderer receives display state and triggers project actions. Untrusted previews cannot invoke account IPC.
 
 ## Permissions and contact data

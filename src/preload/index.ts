@@ -57,6 +57,7 @@ const api: GuiApi = {
   removeRecent: (root) => legacyInvoke(Invoke.removeRecent, root),
   archiveRecentChat: (root) => invokeOrThrow(Invoke.archiveRecentChat, root),
   cloneProject: (repo) => invokeOrThrow(Invoke.cloneProject, repo),
+  cancelClone: send(Send.cancelClone),
   getAccount: () => request(Invoke.accountState),
   onAccount: (cb) => subscribe(Events.account, cb),
   getAccountProfile: () => request(Invoke.accountProfile),

@@ -21,6 +21,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
+import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -265,6 +266,66 @@ async function main() {
     assert(git, 'no git on PATH')
     return `${git}: ${(await run(git, ['--version'])).trim()}`
   })
+
+  // GitHub accepts the connection and goes silent, as when it, or the internet, is down.
+  for (const how of ['Cancel', 'quitting'] as const) {
+    await check(
+      `${how} ends a clone's git and all it started, and removes its folder`,
+      async () => {
+        const { cloneRepo } = await import('../src/main/clone')
+        const { CloneStopped, endHalfCopies } = await import('../src/main/half-copy')
+        let connected = false
+        const silent = createServer((socket) => {
+          connected = true
+          socket.on('error', () => undefined)
+        })
+        await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve))
+        const { port } = silent.address() as AddressInfo
+        const parent = mkdtempSync(join(data, 'clone-'))
+        const folder = join(parent, 'site')
+        const repo = {
+          url: `http://127.0.0.1:${port}/ada/site.git`,
+          name: 'site',
+          fullName: 'ada/site',
+        }
+        try {
+          const stop = new AbortController()
+          const over = cloneRepo(repo, parent, stop.signal).then(
+            () => 'it opened',
+            (error: unknown) => error,
+          )
+          await until('git to connect', 30_000, () => connected || null)
+          // Git, and its helper that downloads, are given the address.
+          const listed = await run('powershell.exe', [
+            '-NoProfile',
+            '-Command',
+            `(Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'git*' -and $_.CommandLine -like '*:${port}/ada/*' }).ProcessId`,
+          ])
+          const started = (listed.match(/\d+/g) ?? []).map(Number)
+          assert(started.length >= 2, `git and its helper run: ${started.length}`)
+          // As git leaves a half download: Windows won't delete a file like that as it is.
+          const pack = join(folder, '.git', 'objects', 'pack')
+          mkdirSync(pack, { recursive: true })
+          writeFileSync(join(pack, 'tmp_pack_check'), 'half', { mode: 0o444 })
+          const begun = performance.now()
+          if (how === 'quitting') {
+            endHalfCopies()
+            assert(!existsSync(folder), 'the folder is still there when quitting goes on')
+          }
+          stop.abort()
+          const error = await within(15_000, 'stopping', over)
+          const ms = Math.round(performance.now() - begun)
+          assert(error instanceof CloneStopped, `it ended with ${error}`)
+          assert(!existsSync(folder), 'the folder is still there')
+          const left = started.filter(alive)
+          assert(left.length === 0, `${left.length} processes are left`)
+          return `${started.length} processes and the folder gone in ${ms} ms`
+        } finally {
+          silent.close()
+        }
+      },
+    )
+  }
 
   // Claude Code and Codex: downloaded from npm, checked against bun.lock, unpacked, run.
   const agentBinaries_ = await import('../src/main/agent-binaries')

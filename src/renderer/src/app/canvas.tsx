@@ -1560,9 +1560,9 @@ type CloneSource = 'typed' | number
  * New project or Clone, in the start screen's place: a heading, the field (for a new project,
  * what it starts from first), the buttons under it, and for Clone the user's GitHub
  * repositories under those. Main asks where to put the folder, then opens it like any
- * project. Clone keeps room for the repositories from the start (eight rows, the line saying
- * how many more, and an error under one row: 480px), so its field doesn't move when they come
- * or while typing narrows them.
+ * project; until then Cancel and Escape stop a clone. Clone keeps room for the repositories from
+ * the start (eight rows, the line saying how many more, and an error under one row: 480px), so
+ * its field doesn't move when they come or while typing narrows them.
  */
 function ProjectForm({
   form,
@@ -1611,14 +1611,22 @@ function ProjectForm({
     }
   }
 
+  // Making a new project takes a moment, and is waited for. A clone can take long, and be stopped.
+  const locked = busy !== null && !clone
+  /** Cancel and Escape: stops a clone, leaving the form as it was filled in; once more leaves it. */
+  const cancel = (pointer: boolean) => {
+    if (busy === null) onClose(pointer)
+    else gui.cancelClone()
+  }
+
   const typed = problem?.about === 'typed' ? cloneError(problem.message) : null
   return (
     <form
       className={cn('flex w-full max-w-lg flex-col gap-4', clone && 'min-h-120', className)}
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && busy === null) {
+        if (event.key === 'Escape' && !locked) {
           event.preventDefault()
-          onClose(false)
+          cancel(false)
         }
       }}
       onSubmit={(event) => {
@@ -1686,11 +1694,7 @@ function ProjectForm({
         >
           {spec.submit}
         </Button>
-        <Button
-          variant="ghost"
-          disabled={busy !== null}
-          onClick={(event) => onClose(event.detail > 0)}
-        >
+        <Button variant="ghost" disabled={locked} onClick={(event) => cancel(event.detail > 0)}>
           Cancel
         </Button>
       </div>
