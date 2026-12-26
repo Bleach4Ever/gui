@@ -261,7 +261,7 @@ In projects you trust, Gui looks for new commits by itself when you open the pro
 - **Private repositories on GitHub, GitLab and Bitbucket over `https://`**, when git has your sign-in from the GitHub CLI (`gh auth setup-git`), the Keychain (with Apple's git), Git Credential Manager (GitHub only), Windows' own store, or git's `store` or `cache`.
 - **The same three over SSH** on macOS and Linux, with a key file that opens without a question, or on a Mac one its own SSH agent has. Not with 1Password's or another app's agent, a security key, or a proxy.
 
-Everywhere else, and behind a proxy on your local network, the button counts what git last fetched, by you or your agent. A click always looks for newer commits first, signing in with your own git credentials.
+Everywhere else, and behind a proxy on your local network, the button counts what git last fetched, by you or your agent. The same goes for a project whose own git config names a proxy or certificates, and where git is told not to check certificates: your own settings for all projects are fine. A click always looks for newer commits first, signing in with your own git credentials.
 
 ## Canvases
 
