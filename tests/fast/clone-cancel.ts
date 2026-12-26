@@ -417,15 +417,21 @@ async function deletesOnlyItsOwn() {
   writeFileSync(join(outside, 'keep.txt'), 'keep')
 
   // A link inside, once files are being written out: it goes, what it points to stays.
-  const linked = place()
-  const whole = await stopAfter(linked, (folder) => {
-    const pack = join(folder, '.git', 'objects', 'pack')
-    mkdirSync(pack, { recursive: true })
-    writeFileSync(join(pack, 'pack-1.idx'), '', { mode: 0o444 })
-    symlinkSync(outside, join(folder, 'link'))
-  })
-  assert.ok(whole instanceof CloneStopped, String(whole.stack))
-  assert.deepEqual(readdirSync(linked), [])
+  for (const stop of ['Cancel', 'quitting']) {
+    const linked = place()
+    const whole = await stopAfter(linked, (folder) => {
+      const pack = join(folder, '.git', 'objects', 'pack')
+      mkdirSync(pack, { recursive: true })
+      writeFileSync(join(pack, 'pack-1.idx'), '', { mode: 0o444 })
+      symlinkSync(outside, join(folder, 'link'))
+      if (stop === 'Cancel') return
+      endHalfCopies()
+      assert.deepEqual(readdirSync(linked), [])
+    })
+    assert.ok(whole instanceof CloneStopped, `${stop}: ${whole.stack}`)
+    assert.deepEqual(readdirSync(linked), [], stop)
+    assert.deepEqual(readdirSync(outside), ['keep.txt'], stop)
+  }
 
   // Quitting while it's being deleted, the .idx perhaps first: nothing of it is left.
   for (const ms of [0, 2, 8]) {

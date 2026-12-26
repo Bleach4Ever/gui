@@ -1,4 +1,12 @@
-import { type BigIntStats, existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import {
+  type BigIntStats,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  rmdirSync,
+  unlinkSync,
+} from 'node:fs'
 import { rm, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { IS_WINDOWS } from '../shared/platform'
@@ -116,23 +124,24 @@ export async function removeHalfCopy(folder: MadeFolder, quitting = false) {
 }
 
 /**
- * `removeHalfCopy`'s delete when Gui quits. Cancel's may still be at work on the same folder, and
- * the two get in each other's way: so it's tried until the folder is gone, or time is up.
+ * `removeHalfCopy`'s delete when Gui quits, one file at a time. On Windows, Electron's `rmSync`
+ * can't delete a read-only file, and git's half download is one. What can't go yet (it's still
+ * open, or Cancel's own delete is at work on it) is tried again, for a second in all.
  */
-function deleteNow(path: string) {
-  const until = Date.now() + QUIT_DELETE_MS
-  // The file itself, not what a link points to.
-  const there = () => lstatSync(path, { throwIfNoEntry: false }) !== undefined
-  while (there()) {
-    const last = Date.now() >= until
+function deleteNow(path: string, tries = { left: QUIT_TRIES }) {
+  for (;;) {
     try {
-      rmSync(path, DELETE)
+      const file = lstatSync(path, { throwIfNoEntry: false })
+      if (!file) return
+      // A link isn't a folder here, whatever it points to: it goes, and that stays.
+      if (!file.isDirectory()) return unlinkSync(path)
+      for (const name of readdirSync(path)) deleteNow(join(path, name), tries)
+      return rmdirSync(path)
     } catch (error) {
-      if (last) throw error
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      if (tries.left-- <= 0) throw error
+      sleepSync(LOOK_MS)
     }
-    if (!there()) return
-    if (last) throw new Error(`${path} is still there.`)
-    sleepSync(LOOK_MS)
   }
 }
 
@@ -157,8 +166,8 @@ function whatGoes(path: string) {
 /** How long git's helpers get to end by themselves, and how long after being killed they're waited for. */
 const GRACE_MS = 1000
 const QUIT_GRACE_MS = 300
-const QUIT_DELETE_MS = 1000
 const LOOK_MS = 20
+const QUIT_TRIES = 1000 / LOOK_MS
 /** The end of what git says is kept: that's where it says why it failed. */
 const MAX_SAID = 64 * 1024
 
@@ -234,7 +243,10 @@ export class HalfCopy {
   endSync() {
     this.done()
     if (this.git) endGitSync(this.git)
+    // Else Electron takes an .asar file for a folder. All of it happens before the next line.
+    process.noAsar = true
     removeHalfCopy(this.folder, true).catch((error: unknown) => console.warn('[gui]', error))
+    process.noAsar = false
   }
 }
 

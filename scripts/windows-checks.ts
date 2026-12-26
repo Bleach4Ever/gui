@@ -19,6 +19,8 @@ import {
   readFileSync,
   readSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { type AddressInfo, createServer } from 'node:net'
@@ -307,6 +309,15 @@ async function main() {
           const pack = join(folder, '.git', 'objects', 'pack')
           mkdirSync(pack, { recursive: true })
           writeFileSync(join(pack, 'tmp_pack_check'), 'half', { mode: 0o444 })
+          // A link goes, and what it points to stays as it is.
+          const outside = mkdtempSync(join(data, 'outside-'))
+          const kept = join(outside, 'kept.txt')
+          writeFileSync(kept, 'kept', { mode: 0o444 })
+          symlinkSync(outside, join(folder, '.git', 'link'), 'junction')
+          // Electron takes a file with this name for a folder.
+          process.noAsar = true
+          writeFileSync(join(folder, '.git', 'some.asar'), 'x')
+          process.noAsar = false
           const begun = performance.now()
           if (how === 'quitting') {
             endHalfCopies()
@@ -319,6 +330,8 @@ async function main() {
           assert(!existsSync(folder), 'the folder is still there')
           const left = started.filter(alive)
           assert(left.length === 0, `${left.length} processes are left`)
+          assert(readFileSync(kept, 'utf8') === 'kept', 'what a link points to changed')
+          assert((statSync(kept).mode & 0o200) === 0, 'what a link points to can be written now')
           return `${started.length} processes and the folder gone in ${ms} ms`
         } finally {
           silent.close()
