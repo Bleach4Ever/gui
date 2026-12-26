@@ -99,6 +99,9 @@ export function startupFailure({ project, setup, devServer, preview }: StartupSt
   }
   if (setup?.node && setup.node.status === 'failed') return "Gui couldn't set up Node.js."
   if (setup?.dependencies === 'failed') return 'Installing dependencies failed.'
+  if (devServer.alreadyRunning) {
+    return `The app already runs outside Gui, at ${devServer.alreadyRunning.url}, so the dev server didn't start a second time. If you started that one, stop it and restart Gui's dev server. Otherwise leave it: the user can show it or stop it from Gui.`
+  }
   if (devServer.status === 'exited') {
     if (devServer.exitCode !== 0) {
       return `The dev server quit with an error (exit code ${devServer.exitCode ?? 'unknown'}).`
@@ -158,6 +161,10 @@ export function describeServer(state: StartupState) {
   else if (devServer.status === 'running') lines.push(`Status: running at ${devServer.url}`)
   else if (devServer.status === 'starting') {
     lines.push(`Status: starting${devServer.slow ? ' (slowly: no reachable address yet)' : ''}`)
+  } else if (devServer.alreadyRunning) {
+    lines.push(
+      `Status: not started (already running outside Gui at ${devServer.alreadyRunning.url})`,
+    )
   } else if (devServer.status === 'exited') {
     lines.push(`Status: stopped (exit code ${devServer.exitCode ?? 'unknown'})`)
   } else lines.push('Status: not running')

@@ -26,9 +26,9 @@ export interface Listener {
 const LSOF = ['-b', '-w', '-nP', '-sTCP:LISTEN', '-Fpnt']
 
 /** Its output; null when it couldn't run or timed out. */
-function run(command: string, args: string[]) {
+function run(command: string, args: string[], env = process.env) {
   return new Promise<string | null>((resolve) => {
-    execFile(command, args, { timeout: 3000 }, (error, stdout) => {
+    execFile(command, args, { timeout: 3000, env }, (error, stdout) => {
       // lsof exits 1 when nothing matches: it ran, and its output (none) is the answer.
       const ran = !error || (typeof error.code === 'number' && !error.killed)
       resolve(ran || stdout ? String(stdout) : null)
@@ -241,6 +241,18 @@ function descendants(table: string, root: number): number[] {
     }
   }
   return [...found]
+}
+
+/** The folder a process works in (Mac and Linux); null when the system won't say. */
+export async function processFolder(pid: number): Promise<string | null> {
+  if (!IS_MAC) return PROC.readlink(`/proc/${pid}/cwd`).catch(() => null)
+  // Without `-b`, lsof looks at every mounted disk first, and a network one that doesn't respond
+  // holds it up past `run`'s limit; `-w` leaves out its warning about that. Without a UTF-8
+  // locale, it writes "é" as "\\xc3\\xa9".
+  const env = { ...process.env, LC_ALL: 'en_US.UTF-8' }
+  const args = ['-b', '-w', '-a', '-p', String(pid), '-d', 'cwd', '-Fn']
+  const out = await run('/usr/sbin/lsof', args, env)
+  return /^n(\/.*)$/m.exec(out ?? '')?.[1] ?? null
 }
 
 /** Process group ids for the given pids. */

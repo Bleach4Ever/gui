@@ -69,6 +69,7 @@ describe('attached external dev server descriptions', () => {
     slow: false,
     cameUp: true,
     attached: true,
+    alreadyRunning: null,
     ...patch,
   })
 

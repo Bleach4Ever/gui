@@ -30,11 +30,12 @@ export function appUp({ devServer, preview, remote }: WindowState) {
 /**
  * The dev server quit on its own with an error, or before the app ever came up in this run
  * (a failed start, whatever its exit code), or never started. A clean exit once the app was
- * up isn't a crash, and nor is being stopped from outside.
+ * up isn't a crash, and nor is being stopped from outside, or not starting because the app
+ * already runs.
  */
 export function crashed(state: WindowState) {
   const { devServer } = state
-  if (devServer.attached) return false
+  if (devServer.attached || devServer.alreadyRunning) return false
   if (devServer.status !== 'exited' || stoppedOutside(state)) return false
   return devServer.exitCode !== 0 || !devServer.cameUp
 }
@@ -76,6 +77,7 @@ export function serverStatus(state: WindowState): { status: Status; label: strin
     case 'starting':
       return { status: 'busy', label: 'Starting…' }
     case 'exited':
+      if (devServer.alreadyRunning) return { status: 'idle', label: 'Already running' }
       return crashed(state)
         ? { status: 'error', label: 'Stopped with an error' }
         : { status: 'idle', label: 'Stopped' }

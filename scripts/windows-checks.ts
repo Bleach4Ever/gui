@@ -16,6 +16,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readFileSync,
   readSync,
   rmSync,
   writeFileSync,
@@ -388,6 +389,63 @@ async function main() {
       }
     },
   )
+
+  await check('an app already running outside Gui is stopped, and starts in Gui', async () => {
+    const { DevServer } = await import('../src/main/dev-server')
+    const { stopAppAt } = await import('../src/main/running-app')
+    // Letters that no one code page has all of.
+    const folder = join(data, 'café 東京')
+    mkdirSync(folder)
+    // Refuses to start twice, in Vite's words.
+    writeFileSync(
+      join(folder, 'dev.cjs'),
+      `const fs = require('fs'), http = require('http')
+const page = () => http.createServer((q, s) => s.end('ok')).listen(0, '127.0.0.1', function () {
+  const url = 'http://localhost:' + this.address().port + '/'
+  fs.writeFileSync('url.txt', url)
+  console.log('  Local:   ' + url)
+})
+const first = fs.existsSync('url.txt') && fs.readFileSync('url.txt', 'utf8')
+if (!first) page()
+else http.get(first.replace('localhost', '127.0.0.1'), () => {
+  console.log('error when starting dev server:\\nError: Found another Vite dev process for this project at ' + first + ' (PID 1).')
+  process.exit(1)
+}).on('error', page)`,
+    )
+    const outside = process_.spawnProcess('node', [join(folder, 'dev.cjs')], { cwd: folder })
+    const server = new DevServer(folder)
+    try {
+      const file = join(folder, 'url.txt')
+      const url = await until('the app outside Gui', 30_000, () =>
+        existsSync(file) ? readFileSync(file, 'utf8') || null : null,
+      )
+      const started = performance.now()
+      await server.start('node dev.cjs')
+      const found = await until('the start to end', 60_000, () =>
+        server.state.status === 'exited' ? { ...server.state } : null,
+      )
+      const foundMs = Math.round(performance.now() - started)
+      assert(found.alreadyRunning, `not seen as already running: ${server.logs()}`)
+      const { canStop } = found.alreadyRunning
+      assert(found.alreadyRunning.url === url && canStop, JSON.stringify(found.alreadyRunning))
+      const stopStarted = performance.now()
+      assert(!(await stopAppAt(url, join(data, 'café'))), 'stopped for another folder')
+      assert(outside.pid && alive(outside.pid), 'the app outside Gui is gone too soon')
+      assert(await stopAppAt(url, folder), 'not stopped')
+      const stopMs = Math.round(performance.now() - stopStarted)
+      assert(!alive(outside.pid), 'the app outside Gui still runs')
+      await server.start('node dev.cjs')
+      const own = await until('the app to come up in Gui', 60_000, () => {
+        if (server.state.status === 'exited') throw new Error(`exited: ${server.logs()}`)
+        return server.state.status === 'running' ? server.state.url : null
+      })
+      assert(server.state.alreadyRunning === null, 'still said to run outside Gui')
+      return `seen in ${foundMs} ms, stopped in ${stopMs} ms, then up at ${own}`
+    } finally {
+      await server.dispose()
+      if (outside.pid && alive(outside.pid)) await process_.killProcessTree(outside.pid)
+    }
+  })
 
   await check('an install that worked is over at once, with all it printed', async () => {
     const { DevServer } = await import('../src/main/dev-server')

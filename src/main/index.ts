@@ -1359,6 +1359,13 @@ function registerIpc() {
       await requireTab(event).setStartCommand(start)
     }),
   )
+  handleLegacy(Invoke.replaceRunningApp, (event) =>
+    reportError(async () => {
+      // It ends a process Gui didn't start: only the window's own card asks for it.
+      const win = windowFor(event)
+      if (win?.win.webContents === event.sender) await win.activeTab.replaceRunningApp()
+    }),
+  )
   handleLegacy(Invoke.chatSetUpAgent, (event) => requireTab(event).setUpAgent())
   handleLegacy(Invoke.loadCommands, (event) => tabFor(event)?.loadCommands())
   handleLegacy(Invoke.setProvider, async (event, value: unknown) => {
@@ -1418,6 +1425,7 @@ function registerIpc() {
   onWindow(Send.devServerStart, (win) => win.activeTab.startDevServer())
   on(Send.devServerStop, (tab) => tab.stopDevServer())
   onWindow(Send.devServerRestart, (win) => win.activeTab.restartDevServer())
+  onWindow(Send.showRunningApp, (win) => win.activeTab.showRunningApp())
   on(Send.showDevServerMenu, (tab, at) => tab.showDevServerMenu(isPoint(at) ? at : undefined))
   ipcMain.on(Send.showTooltip, (event, req: unknown) => {
     if (isTooltipRequest(req)) tabFor(event)?.showTooltip(event.sender, req)

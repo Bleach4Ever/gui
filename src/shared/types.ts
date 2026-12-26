@@ -403,6 +403,11 @@ export interface DevServerState {
   cameUp: boolean
   /** True while attached to a loopback server managed outside Gui (no child process owned). */
   attached: boolean
+  /**
+   * It didn't start because the app already runs, started outside Gui: its address, and whether
+   * Gui can tell it's this project's own, so it may stop it (running-app.ts)
+   */
+  alreadyRunning: { url: string; canStop: boolean } | null
 }
 
 /** One of a project's terminals: the user's own shell, in the drawer under the canvas */

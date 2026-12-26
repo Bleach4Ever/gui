@@ -205,6 +205,7 @@ import { Recordings } from './recordings'
 import { type CleanRegionShot, compositeCachedShot, decodeCleanRegionShot } from './region-sketch'
 import { isAllowedAppUrl } from './remote-url'
 import { guardAppContents, loadRenderer, PRELOAD, PREVIEW_PRELOAD } from './renderer'
+import { stopAppAt } from './running-app'
 import {
   createEnvFile,
   detectEnv,
@@ -236,6 +237,7 @@ import {
   isOwnAppPick,
   scriptsOf,
   startChanged,
+  startKey,
 } from './start-scripts'
 import {
   RestartLimit,
@@ -446,6 +448,7 @@ const idleDevServer = (): DevServerState => ({
   slow: false,
   cameUp: false,
   attached: false,
+  alreadyRunning: null,
 })
 
 /** Passed uncalled: it waits for the login shell, which most projects needn't (project.ts). */
@@ -961,6 +964,11 @@ export class ProjectTab implements ChatPanelOwner {
   private pendingCliReattach = false
   /** How often Gui restarts the app by itself (`restartForChanges`) */
   private restartLimit = new RestartLimit()
+  /**
+   * The app running outside Gui that the user chose to see (`showRunningApp`), and the start
+   * (`startKey`) it stands in for. Kept nowhere: the next opening starts the project as usual.
+   */
+  private outsideApp: { devServer: DevServer; url: string; start: string } | null = null
 
   constructor(host: TabHost) {
     this.host = host
@@ -3173,9 +3181,33 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.consent?.id === id) void this.setUpAndStart(id)
   }
 
+  /** "Show it": the preview connects to the app that already runs outside Gui. */
+  showRunningApp() {
+    const { project, devServer: state } = this.state
+    const devServer = this.resources.devServer
+    if (!project || !devServer || !state.alreadyRunning) return
+    this.outsideApp = { devServer, url: state.alreadyRunning.url, start: startKey(project) }
+    void this.setUpAndStart()
+  }
+
+  /** "Stop it and start here": stops that app, then starts the project as usual. */
+  async replaceRunningApp() {
+    const { project, devServer: state } = this.state
+    const devServer = this.resources.devServer
+    const found = state.alreadyRunning
+    if (!project || !devServer || !found?.canStop) return
+    const stopped = await stopAppAt(found.url, appRoot(project))
+    const { alreadyRunning } = this.state.devServer
+    if (devServer !== this.resources.devServer || alreadyRunning !== found) return
+    if (!stopped)
+      throw new Error('Gui couldn’t stop it. Stop it where it was started, then try again.')
+    void this.retryStartup()
+  }
+
   stopDevServer() {
     const devServer = this.resources.devServer
     if (!devServer) return
+    this.outsideApp = null
     void this.stillPreview(() => devServer.stopAndWait())
   }
 
@@ -3372,6 +3404,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (!state.attached || state.status === 'exited' || state.status === 'idle') {
       this.pendingAttachUrl = null
     }
+    if (state.alreadyRunning) this.problems.clearServer()
     // Ended before the app came up: its command exited, or couldn't be run at all.
     if (state.status === 'exited' && was === 'starting') {
       this.countStartFailure(state.exitCode === null ? 'other' : 'exited')
@@ -5703,7 +5736,8 @@ export class ProjectTab implements ChatPanelOwner {
    * attached. Beside one Gui started, another project's may hold the port on the other family.
    */
   private loopbackAliases() {
-    return !this.state.remote && !this.resources.board && isAttachedProject(this.state.project)
+    const { remote, devServer, project } = this.state
+    return !remote && !this.resources.board && (devServer.attached || isAttachedProject(project))
   }
 
   /**
@@ -5962,6 +5996,13 @@ export class ProjectTab implements ChatPanelOwner {
         await devServer.attach(project.custom.url, project.custom.logFile)
         return
       }
+      const outside = this.outsideApp
+      if (outside?.devServer === devServer && outside.start === startKey(project)) {
+        const up = await anyLoopbackOpen(portOf(outside.url))
+        if (devServer !== this.resources.devServer) return
+        if (up) return await devServer.attach(outside.url, null, true)
+      }
+      this.outsideApp = null
       const installs = project.devCommand ? await this.installsFor(project) : []
       if (devServer !== this.resources.devServer) return
       // Nothing can install or run without Node.js, nor can the agent build an app with it:
@@ -6274,6 +6315,8 @@ export class ProjectTab implements ChatPanelOwner {
       return
     }
     if (devServer.status === 'idle' && setup?.dependencies !== 'failed') return
+    // Shown from outside Gui: whoever runs it restarts it.
+    if (devServer.attached) return
     const signature = await startSignature(project)
     if (signature === this.startedSignature) return
     // A package.json broken since the app started (half an edit, a merge conflict) doesn't say how

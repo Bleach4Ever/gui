@@ -34,6 +34,7 @@ import {
 import { spawnPty } from './process'
 import { endProcessGroups } from './process-groups'
 import { realRelative } from './project'
+import { isOwnApp, RefusalReader } from './running-app'
 import { getShellEnv, loginShellPath } from './shell-env'
 import { assertSafeLogPath, validateStartCommandUrl } from './start-commands'
 import { isRunnerLine, looksLikeError } from './startup'
@@ -120,7 +121,10 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     slow: false,
     cameUp: false,
     attached: false,
+    alreadyRunning: null,
   }
+  /** This run's output, read for the app being up already outside Gui */
+  private refusal = new RefusalReader()
   /** This run's first line that reads like an error, and its last that isn't the runner's */
   private cause = { first: '', last: '' }
   private proc: IPty | null = null
@@ -253,6 +257,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.printed = []
     this.local.clear()
     this.cause = { first: '', last: '' }
+    this.refusal = new RefusalReader()
     this.lastOutput = Date.now()
     this.update({
       status: 'starting',
@@ -299,18 +304,31 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       // shell reports it. node-pty says exit code 0 then.
       const exitCode = signal ? 128 + signal : code
       this.write(this.stopping ? STOPPED : exitedLine(exitCode))
-      this.update(
-        this.stopping
-          ? { status: 'idle', url: null, exitCode: null }
-          : {
-              status: 'exited',
-              url: null,
-              exitCode,
-              // Before the app came up, a clean exit is a failed start too: say why.
-              errorLine: exitCode || !this.state.cameUp ? this.causeLine() : '',
-            },
-      )
+      if (this.stopping) return this.update({ status: 'idle', url: null, exitCode: null })
+      const ended: Partial<DevServerState> = {
+        status: 'exited',
+        url: null,
+        exitCode,
+        // Before the app came up, a clean exit is a failed start too: say why.
+        errorLine: exitCode || !this.state.cameUp ? this.causeLine() : '',
+      }
+      const { url: other } = this.refusal
+      if (this.state.cameUp || !other) return this.update(ended)
+      // Still starting as far as anyone sees, for the moment it takes to look at the other one:
+      // the card then says it all at once.
+      this.wakeFind()
+      void this.runningAt(other, exitCode).then((alreadyRunning) => {
+        if (run === this.run && !this.disposed) this.update({ ...ended, alreadyRunning })
+      })
     })
+  }
+
+  /** The app that was in this run's way, if it still answers at `url`. */
+  private async runningAt(url: string, exitCode: number) {
+    if (!(await anyLoopbackOpen(portOf(url)))) return null
+    // A command that ended well put its server in the background itself (`astro dev
+    // --background`), and would again: stopping that one to start here changes nothing.
+    return { url, canStop: exitCode !== 0 && (await isOwnApp(url, this.cwd)) }
   }
 
   /**
@@ -378,8 +396,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   /**
    * Attaches to an already-running loopback dev server without spawning or owning a process.
    * Continuously health-polls the exact loopback host/port and optionally tails a log file.
+   * `found`: one that was in the way of a start (`alreadyRunning`), not one the user set up.
    */
-  async attach(url: string, logFile: string | null = null) {
+  async attach(url: string, logFile: string | null = null, found = false) {
     if (this.proc || this.staticServer || this.staticPending || this.disposed) return
     const checked = validateStartCommandUrl(url)
     if ('error' in checked) {
@@ -416,9 +435,10 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     }, SLOW_START_MS).unref()
 
     if (!logFile) {
-      this.write(
-        `\r\n${ESC}[2mYou run this dev server yourself. Set its log file to see its output here.${ESC}[0m\r\n`,
-      )
+      const note = found
+        ? 'This app was started outside Gui, so its output shows where it was started.'
+        : 'You run this dev server yourself. Set its log file to see its output here.'
+      this.write(`\r\n${ESC}[2m${note}${ESC}[0m\r\n`)
     } else {
       const relative = !isAbsolute(logFile)
       const logPath = relative ? join(this.cwd, logFile) : logFile
@@ -554,6 +574,11 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const proc = this.proc
     if (!proc) {
       if (this.state.attached) this.detach()
+      // Its command has ended, and what was in its way is still being looked at.
+      else if (this.state.status === 'starting') {
+        this.run++
+        this.update({ status: 'idle', url: null, exitCode: null })
+      }
       return Promise.resolve()
     }
     this.stopping = true
@@ -732,7 +757,12 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       if (!this.cause.first && looksLikeError(line)) this.cause.first = line
     }
     // Install output isn't a problem with the app.
-    if (!this.task) for (const line of lines) this.emit('line', line)
+    if (!this.task) {
+      for (const line of lines) {
+        this.refusal.read(line)
+        this.emit('line', line)
+      }
+    }
     const last = lines.at(-1)
     if (last) this.setLastLine(last)
 
@@ -758,6 +788,11 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     }
   }
 
+  /** Whether `run` is still starting: its command runs, and its app hasn't been found. */
+  private looking(run: number) {
+    return run === this.run && this.state.status === 'starting' && this.proc !== null
+  }
+
   /**
    * Finds the app while the server starts: the addresses it printed, and every port it (or
    * anything it started) listens on, so a server that only says "listening on port 3000",
@@ -766,7 +801,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
    */
   private async findApp(run: number) {
     const started = Date.now()
-    const live = () => run === this.run && this.state.status === 'starting'
+    const live = () => this.looking(run)
     const candidates = new Map<number, AddressCandidate>()
     /** How and when each port was last asked what it serves, and whether that's still in flight */
     const probes = new Map<number, { asks: string; at: number; busy: boolean }>()
@@ -929,7 +964,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   /** For an Expo server whose port is known: running once it says so, and for this project. */
   private async waitForExpo(url: string, port: number, run: number) {
     const started = Date.now()
-    const live = () => run === this.run && this.state.status === 'starting'
+    const live = () => this.looking(run)
     while (live()) {
       // One of ours there that names the project some other way is this project's too.
       const late = Date.now() - started > OWNERSHIP_GRACE_MS
@@ -947,7 +982,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const parsed = new URL(url)
     const port = portOf(url)
     const started = Date.now()
-    const live = () => run === this.run && this.state.status === 'starting'
+    const live = () => this.looking(run)
     while (live() && Date.now() - started < PROBE_TIMEOUT_MS) {
       let ready = await this.ownListenerUrl(parsed, port)
       if (!ready && Date.now() - started > OWNERSHIP_GRACE_MS && (await anyLoopbackOpen(port))) {
@@ -994,7 +1029,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       (patch.status ?? this.state.status) === 'starting' && (patch.slow ?? this.state.slow)
     const wasStarting = this.state.status === 'starting'
     const cameUp = patch.status === 'running' || (patch.cameUp ?? this.state.cameUp)
-    this.state = { ...this.state, ...patch, slow, cameUp }
+    // Found by a run that ended for it: whatever comes after is about something else.
+    const alreadyRunning = patch.status ? (patch.alreadyRunning ?? null) : this.state.alreadyRunning
+    this.state = { ...this.state, ...patch, slow, cameUp, alreadyRunning }
     // It exited or was found: `findApp` has nothing left to wait for.
     if (wasStarting && this.state.status !== 'starting') this.wakeFind()
     this.emit('change', this.state)
