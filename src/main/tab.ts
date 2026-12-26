@@ -214,6 +214,7 @@ import {
   type InstallTarget,
   installCommand,
   installsNeeded,
+  installsToRepair,
   installTargets,
   missingPackageManager,
   packageManagerOf,
@@ -1587,6 +1588,7 @@ export class ProjectTab implements ChatPanelOwner {
       devServer.on('line', (line) => this.problems.addServerLine(line))
       devServer.on('change', (state) => this.onDevServer(state))
       devServer.on('staticChange', () => this.onStaticFilesChanged())
+      devServer.repair = (otherSystem) => this.packagesToRepair(devServer, otherSystem)
       this.resources.devServer = devServer
       this.apps = apps
 
@@ -3422,6 +3424,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.patch({ devServer: state })
     this.endLostSelecting()
     if (state.status === 'running' && state.url && !wasRunning) {
+      this.resources.repaired.clear()
       track('preview_opened')
       const requested = state.attached ? this.pendingAttachUrl : null
       this.pendingAttachUrl = null
@@ -6121,6 +6124,31 @@ export class ProjectTab implements ChatPanelOwner {
   private async installsFor(project: ProjectInfo) {
     if (this.state.setup?.dependencies === 'failed') return installTargets(project, defaultPm)
     return installsNeeded(project, defaultPm)
+  }
+
+  /**
+   * What to do about a start that failed for its packages (some aren't there, or are another
+   * system's): install them again, under the same rules as any install, and start. Once for the
+   * same dependencies, until the app has come up: when that didn't help, the card says what's wrong.
+   */
+  private async packagesToRepair(devServer: DevServer, otherSystem: boolean) {
+    const { project } = this.state
+    if (!project?.devCommand || devServer !== this.resources.devServer) return null
+    const { repaired } = this.resources
+    const broken = (await installsToRepair(project, otherSystem, defaultPm)).filter(
+      ({ dir, stamp }) => !repaired.has(`${dir}\0${stamp}`),
+    )
+    if (broken.length === 0 || devServer !== this.resources.devServer) return null
+    for (const { dir, stamp } of broken) {
+      repaired.add(`${dir}\0${stamp}`)
+      await recordInstall(project.root, dir, '')
+    }
+    return () => {
+      if (devServer !== this.resources.devServer) return
+      this.problems.clearServer()
+      devServer.print('Some of your app’s packages are missing here, so Gui installs them again.')
+      void this.setUpAndStart()
+    }
   }
 
   /**

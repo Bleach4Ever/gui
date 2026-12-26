@@ -122,6 +122,7 @@ export interface PackageJson {
   scripts?: Record<string, string>
   dependencies?: Record<string, string>
   devDependencies?: Record<string, string>
+  optionalDependencies?: Record<string, string>
   workspaces?: unknown
   main?: unknown
   module?: unknown

@@ -19,6 +19,7 @@ import {
   SLOW_START_MS,
 } from './app-address'
 import { expoEnv, expoServerAt, takeExpoPort } from './expo-server'
+import { isForOtherSystem } from './installed-packages'
 import { commandShell } from './os'
 import { Output } from './output'
 import {
@@ -125,6 +126,13 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   }
   /** This run's output, read for the app being up already outside Gui */
   private refusal = new RefusalReader()
+  /** Whether this run's output says a package is installed for another system */
+  private otherSystem = false
+  /**
+   * Asked when a start failed on its own, before anyone sees that it did: what to do about it
+   * (install what's missing, and start again), or null when there's nothing Gui can do.
+   */
+  repair: ((otherSystem: boolean) => Promise<(() => void) | null>) | null = null
   /** This run's first line that reads like an error, and its last that isn't the runner's */
   private cause = { first: '', last: '' }
   private proc: IPty | null = null
@@ -258,6 +266,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.local.clear()
     this.cause = { first: '', last: '' }
     this.refusal = new RefusalReader()
+    this.otherSystem = false
     this.lastOutput = Date.now()
     this.update({
       status: 'starting',
@@ -313,14 +322,31 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         errorLine: exitCode || !this.state.cameUp ? this.causeLine() : '',
       }
       const { url: other } = this.refusal
-      if (this.state.cameUp || !other) return this.update(ended)
-      // Still starting as far as anyone sees, for the moment it takes to look at the other one:
-      // the card then says it all at once.
+      // Ended by a signal is something outside, and by itself is what its command does.
+      const repair = exitCode > 0 && exitCode < 128 ? this.repair : null
+      if (this.state.cameUp || (!other && !repair)) return this.update(ended)
+      // Still starting as far as anyone sees, for the moment it takes to look at why: the card
+      // then says it all at once.
       this.wakeFind()
-      void this.runningAt(other, exitCode).then((alreadyRunning) => {
-        if (run === this.run && !this.disposed) this.update({ ...ended, alreadyRunning })
-      })
+      void this.afterFailedStart(run, exitCode, ended, repair)
     })
+  }
+
+  private async afterFailedStart(
+    run: number,
+    exitCode: number,
+    ended: Partial<DevServerState>,
+    repair: DevServer['repair'],
+  ) {
+    const current = () => run === this.run && !this.disposed
+    const { url: other } = this.refusal
+    const alreadyRunning = other ? await this.runningAt(other, exitCode) : null
+    if (!current()) return
+    const again = alreadyRunning ? null : await repair?.(this.otherSystem).catch(() => null)
+    if (!current()) return
+    if (!again) return this.update({ ...ended, alreadyRunning })
+    this.update({ status: 'idle', url: null, exitCode: null })
+    again()
   }
 
   /** The app that was in this run's way, if it still answers at `url`. */
@@ -760,6 +786,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     if (!this.task) {
       for (const line of lines) {
         this.refusal.read(line)
+        this.otherSystem ||= isForOtherSystem(line)
         this.emit('line', line)
       }
     }

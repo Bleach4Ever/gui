@@ -252,12 +252,18 @@ const SLOW = process.platform === 'win32' ? 30_000 : 5000
 
 describe('a start that finds the app running', () => {
   /** Runs a start command that prints `lines` and ends with `code`; the states it went through. */
-  async function start(folder: string, lines: string[], code: number) {
+  async function start(
+    folder: string,
+    lines: string[],
+    code: number,
+    repair: InstanceType<typeof DevServer>['repair'] = null,
+  ) {
     writeFileSync(
       join(folder, 'start.mjs'),
       `console.log(${JSON.stringify(lines.join('\n'))})\nprocess.exitCode = ${code}`,
     )
     const server = new DevServer(folder)
+    server.repair = repair
     cleanups.push(() => void server.dispose())
     const states: DevServerState[] = []
     server.on('change', (state) => states.push(state))
@@ -318,6 +324,33 @@ describe('a start that finds the app running', () => {
       const says = `Dev server running at ${mine.url.slice(0, -1)} (pid 1)`
       const background = await start(shop, [says], 0)
       expect(background.server.state.alreadyRunning).toEqual({ url: mine.url, canStop: false })
+    },
+    SLOW,
+  )
+
+  test(
+    'packages to install again: no one sees the failed start, only what is done about it',
+    async () => {
+      const asked: boolean[] = []
+      let repaired = 0
+      const run = (line: string, code: number, can = true) =>
+        start(scratch('shop'), [line], code, (otherSystem) => {
+          asked.push(otherSystem)
+          return Promise.resolve(can ? () => void repaired++ : null)
+        })
+      const { server, states } = await run('Error: Cannot find native binding. npm has', 1)
+      expect(server.state).toMatchObject({ status: 'idle', exitCode: null, errorLine: '' })
+      expect(states.some((state) => state.status === 'exited')).toBe(false)
+      expect(repaired).toBe(1)
+      expect((await run('oops', 1, false)).server.state).toMatchObject({
+        status: 'exited',
+        exitCode: 1,
+        errorLine: 'oops',
+      })
+      expect(asked).toEqual([true, false])
+      // Ended well, or by something outside: nothing to repair.
+      for (const code of [0, 130, 143]) await run('', code)
+      expect(asked).toHaveLength(2)
     },
     SLOW,
   )
