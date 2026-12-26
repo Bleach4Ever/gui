@@ -24,6 +24,10 @@ test('/download lists Mac, Windows, and Linux download options cleanly with zero
     'href',
     '/download/Gui-x64-setup.exe',
   )
+  await expect(page.getByRole('link', { name: 'Download for ARM' })).toHaveAttribute(
+    'href',
+    '/download/Gui-arm64-setup.exe',
+  )
   await expect(page.locator('#mac pre code')).toHaveText('brew install --cask brijr/gui/gui')
   await expect(page.locator('#linux pre code')).toHaveText(
     'curl -fsSL https://usegui.com/install.sh | sh',
