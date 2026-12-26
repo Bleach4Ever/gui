@@ -1683,6 +1683,7 @@ function registerIpc() {
     // checks).
     if (isViewport(viewport) || isCustomViewport(viewport)) tab.setViewport(viewport)
   })
+  on(Send.rotateViewport, (tab) => tab.rotateViewport())
   onWindow(Send.addViewportPreset, (win, name, width, height) => {
     const preset = viewportPreset(name, width, height)
     if (!preset) return
@@ -2206,6 +2207,7 @@ const ALLOW_ITEM = 'allow'
 const DONT_ALLOW_ITEM = 'dont-allow'
 const FOCUS_MODE_ITEM = 'focus-mode'
 const RULERS_ITEM = 'rulers'
+const ROTATE_ITEM = 'rotate'
 const SHOW_CHAT_ITEM = 'show-chat'
 const HIDE_CHAT_ITEM = 'hide-chat'
 const SHOW_TERMINAL_ITEM = 'show-terminal'
@@ -2263,6 +2265,7 @@ function syncedItemStates(): Record<string, SyncedItem> {
     [DETACH_SERVER_ITEM]: { visible: isAttached && serverRunning, enabled: serverRunning },
     [FOCUS_MODE_ITEM]: { checked: menuWindow()?.focusMode ?? false },
     [RULERS_ITEM]: { checked: getPrefs().rulers },
+    [ROTATE_ITEM]: { enabled: tab?.canRotate ?? false },
     [AUTO_MODE_ITEM]: { checked: tab?.autoApprove ?? false },
     [ALLOW_ITEM]: { enabled: !!tab?.permissionAnswer(true) },
     [DONT_ALLOW_ITEM]: { enabled: !!tab?.permissionAnswer(false) },
@@ -2619,6 +2622,11 @@ function buildMenu() {
         ...VIEWPORTS.flatMap(({ id }) =>
           item(VIEWPORT_SHORTCUTS[id], { click: withWindow((w) => w.setViewport(id)) }),
         ),
+        ...item('rotateViewport', {
+          id: ROTATE_ITEM,
+          ...synced[ROTATE_ITEM],
+          click: withWindow((w) => w.rotateViewport()),
+        }),
         ...DEVICE_KINDS.filter((kind) => !deviceUnavailable(kind)).map((kind) => ({
           label: DEVICE_NAMES[kind],
           click: withWindow((w) => w.setPreviewTarget(kind)),

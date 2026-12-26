@@ -193,6 +193,9 @@ Switch viewport sizes from the toolbar menu or with shortcuts:
 - **Laptop** (⌃2) is 1440 × 900.
 - **Tablet** (⌃3) is 820 × 1180.
 - **Mobile** (⌃4) is 390 × 844.
+- **Devices** lists current phones and tablets, such as iPhone 18 Pro Max, Galaxy S26, and iPad mini.
+
+Choose **Rotate** (⌃5) to turn a phone, a tablet, or a size of your own on its side, and again to turn it back. The page is told which way up the device is. On a canvas, each frame keeps its own direction while the canvas is open.
 
 Choose **Custom Size…** in the viewport menu to add your own width and height (100 to 4000 CSS px) with an optional name. Custom sizes appear in every window's viewport menu and in a canvas's **Frame** menu; delete them in **Settings → General → Preview sizes**.
 
@@ -329,7 +332,7 @@ Restart Gui after setting up your keyring.
 
 ## Keyboard shortcuts
 
-Press ⌘/ (**Help → Keyboard Shortcuts**) anytime to see every shortcut inside Gui. Toolbar and chat tooltips also show their shortcuts. On Windows and Linux, `Ctrl` replaces `⌘`, `Alt` replaces `⌥`, and `Alt+1` to `Alt+4` switch viewports. Shortcuts live in `src/shared/shortcuts.ts`.
+Press ⌘/ (**Help → Keyboard Shortcuts**) anytime to see every shortcut inside Gui. Toolbar and chat tooltips also show their shortcuts. On Windows and Linux, `Ctrl` replaces `⌘`, `Alt` replaces `⌥`, `Alt+1` to `Alt+4` switch viewports, and `Alt+5` rotates one. Shortcuts live in `src/shared/shortcuts.ts`.
 
 ### App
 
@@ -359,6 +362,7 @@ Press ⌘/ (**Help → Keyboard Shortcuts**) anytime to see every shortcut insid
 | Reload / hard reload preview | ⌘R / ⇧⌘R |
 | Go back / forward | ⌘[ / ⌘] |
 | Desktop, Laptop, Tablet, Mobile viewport | ⌃1 to ⌃4 |
+| Rotate the viewport | ⌃5 |
 | Zoom in / out / reset | ⌘+ (or ⌘=) / ⌘− / ⌘0 |
 | Design mode (Esc when done) | ⌘D or ⇧⌘C |
 | Voice mode (Esc when done, macOS 26+) | ⌥⌘V |

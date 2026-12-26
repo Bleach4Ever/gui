@@ -140,6 +140,7 @@ const api: GuiApi = {
   forward: send(Send.forward),
   reload: send(Send.reload),
   setViewport: send(Send.setViewport),
+  rotateViewport: send(Send.rotateViewport),
   addViewportPreset: send(Send.addViewportPreset),
   zoomPreview: send(Send.zoomPreview),
   fitPreview: send(Send.fitPreview),

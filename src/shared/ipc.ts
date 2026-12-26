@@ -158,6 +158,7 @@ export const Send = {
   forward: 'preview:forward',
   reload: 'preview:reload',
   setViewport: 'preview:viewport',
+  rotateViewport: 'preview:rotate-viewport',
   addViewportPreset: 'preview:add-viewport-preset',
   zoomPreview: 'preview:zoom',
   /** The pick overlay's ⌃/⌘ + wheel at a point over the page: zooms the preview's camera there */
@@ -642,6 +643,8 @@ export interface GuiApi {
   forward(): void
   reload(): void
   setViewport(viewport: Viewport): void
+  /** Turns the size shown on its side, or back upright, like View → Rotate Viewport */
+  rotateViewport(): void
   /**
    * Custom Size…: adds a preview size to the viewport menu (`WindowState.viewportPresets`),
    * named `name` (empty to be named by its size), and shows the preview at it. One already

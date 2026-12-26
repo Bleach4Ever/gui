@@ -25,6 +25,7 @@ import {
 import {
   BOARD_MANIFEST,
   type BoardCamera,
+  type BoardFrameLayout,
   exportPaths,
   exportScale,
   FRAME_PRESETS,
@@ -109,6 +110,7 @@ import {
   type Rect,
   type RegionContext,
   type RemotePreviewState,
+  rotate,
   type SentImage,
   type SetupConsent,
   type StartCommandInput,
@@ -118,6 +120,7 @@ import {
   type Turn,
   type UnsentPart,
   type UpdateOffer,
+  upright,
   type VariationAction,
   type Viewport,
   type ViewportFrame,
@@ -295,6 +298,7 @@ import {
   panPreviewCamera,
   placePreview,
   resolvePreviewCamera,
+  turnPreviewCamera,
   ViewportEmulation,
   zoomPreviewCamera,
 } from './viewport'
@@ -620,6 +624,8 @@ export class ProjectTab implements ChatPanelOwner {
    * board's; absent means fitting the canvas, and following it as it resizes.
    */
   private cameras: Partial<Record<Viewport, PreviewCamera>> = {}
+  /** The canvas's frames the user turned on their side, by id, while it's open */
+  private readonly rotatedFrames = new Set<string>()
   /** Resizes the live preview into a new layout, like a window being resized (preview-morph.ts). */
   readonly morph: PreviewMorph
   /** The viewport the agent's width checks show for a moment, in place of the user's */
@@ -1918,16 +1924,17 @@ export class ProjectTab implements ChatPanelOwner {
     const name = board.name
     const project =
       this.state.project.name === name ? this.state.project : { ...this.state.project, name }
+    for (const id of this.rotatedFrames) if (!board.has(id)) this.rotatedFrames.delete(id)
     // The frame open in the preview left the board (deleted, or its turn undone).
     if (this.state.board?.open && !board.openId) this.closeFrame()
     // The open frame resized while shown at its own size: shown at its new one. (A frame
     // opening is sized by openFrame.)
-    const open = board.openId ? board.frame(board.openId) : null
+    const open = this.shownFrame
     const { viewport } = this.state.preview
-    const resized = open && this.state.board?.open === open.id && frameViewport(open) !== viewport
+    const resized = open && this.state.board?.open === open.id && this.frameView(open) !== viewport
     // (Not the agent's own size, showing for a moment: its check puts the frame's back.)
-    if (resized && isCustomViewport(viewport) && viewport !== this.agentViewport.shown)
-      this.setViewport(frameViewport(open))
+    if (resized && isCustomViewport(upright(viewport)) && viewport !== this.agentViewport.shown)
+      this.setViewport(this.frameView(open))
     this.resources.chat?.setCanvasEmpty(board.frames.length === 0)
     this.patch({ board: board.state(), project })
   }
@@ -2240,8 +2247,14 @@ export class ProjectTab implements ChatPanelOwner {
   private fitFrame(id: string) {
     const frame = this.resources.board?.frame(id)
     if (!frame) return
-    const viewport = frameViewport(frame)
+    const viewport = this.frameView(frame)
     if (viewport !== this.state.preview.viewport) this.patchPreview({ viewport })
+  }
+
+  /** The viewport a frame opens in, on its side if that's how the user left it. */
+  private frameView(frame: BoardFrameLayout): Viewport {
+    const viewport = frameViewport(frame)
+    return (this.rotatedFrames.has(frame.id) && rotate(viewport)) || viewport
   }
 
   /**
@@ -2249,11 +2262,17 @@ export class ProjectTab implements ChatPanelOwner {
    * canvas frame's own size, or the size the agent is checking (to keep it).
    */
   private canShow(viewport: Viewport) {
-    if (!isCustomViewport(viewport) || viewport === this.agentViewport.shown) return true
-    if (getPrefs().viewportPresets.some((preset) => preset.viewport === viewport)) return true
+    const base = upright(viewport)
+    if (!isCustomViewport(base) || base === this.agentViewport.shown) return true
+    if (getPrefs().viewportPresets.some((preset) => preset.viewport === base)) return true
+    const frame = this.shownFrame
+    return frame !== null && frameViewport(frame) === base
+  }
+
+  /** The canvas's frame open in the preview */
+  private get shownFrame() {
     const board = this.resources.board
-    const frame = board?.openId ? board.frame(board.openId) : null
-    return frame !== null && frameViewport(frame) === viewport
+    return board?.openId ? board.frame(board.openId) : null
   }
 
   /** Back to the board: the preview hides and unloads, and its picking ends. */
@@ -3079,6 +3098,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.dropVoice()
     this.stopSelecting()
     this.agentViewport.restore(false)
+    this.rotatedFrames.clear()
     // A website the project's agent opened goes with it, and its session is cleared.
     this.closeWebsite()
     this.presence.clear()
@@ -3161,9 +3181,9 @@ export class ProjectTab implements ChatPanelOwner {
       preview: {
         ...this.state.preview,
         // A canvas frame's own size goes with its canvas; a project has devices only.
-        viewport: isCustomViewport(this.state.preview.viewport)
+        viewport: isCustomViewport(upright(this.state.preview.viewport))
           ? 'desktop'
-          : this.state.preview.viewport,
+          : upright(this.state.preview.viewport),
         ...WEB_TARGET,
         url: null,
         error: null,
@@ -3706,7 +3726,43 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The user's pick (toolbar, View menu, ⌃1–⌃4): theirs, and the agent's checks come back to it. */
   setViewport(viewport: Viewport) {
-    if (!this.canShow(viewport)) return
+    if (this.canShow(viewport)) this.chooseViewport(viewport)
+  }
+
+  /** The size the user is on: theirs, while the agent's check shows another for a moment. */
+  private get userViewport() {
+    return this.agentViewport.user ?? this.state.preview.viewport
+  }
+
+  /** Whether Rotate has something to turn: a web page in a phone, a tablet or a size of its own. */
+  get canRotate() {
+    const onBoard = this.resources.board !== null && !this.shownFrame
+    return !this.showsPhone && !onBoard && rotate(this.state.preview.viewport) !== null
+  }
+
+  /** Rotate: the size showing on its side, or upright again. (The agent's too: then it's theirs.) */
+  rotateViewport() {
+    const turned = this.canRotate && rotate(this.state.preview.viewport)
+    if (turned) this.chooseViewport(turned)
+    else shell.beep()
+  }
+
+  private chooseViewport(viewport: Viewport) {
+    const from = this.userViewport
+    const base = upright(viewport)
+    // Turned: zoomed in, it stays as close in on the same part of the page.
+    if (from !== viewport && upright(from) === base) {
+      const camera = this.cameras[from]
+      if (camera)
+        this.cameras[viewport] = turnPreviewCamera(from, viewport, this.previewArea(), camera)
+      else delete this.cameras[viewport]
+    }
+    // A canvas's frame keeps the way up it was left in, for the next time it's opened.
+    const frame = this.shownFrame
+    if (frame && frameViewport(frame) === base) {
+      if (viewport === base) this.rotatedFrames.delete(frame.id)
+      else this.rotatedFrames.add(frame.id)
+    }
     this.agentViewport.userChose()
     // A viewport is the web page's: choosing one leaves the phone.
     const fromPhone = this.showsPhone
@@ -3736,7 +3792,7 @@ export class ProjectTab implements ChatPanelOwner {
     }
     if (!this.morphEligible()) return run()
     this.agentViewportOutside = this.presence.outsideActive
-    return this.agentViewport.check(viewportForWidth(width), () => {
+    return this.agentViewport.check(viewportForWidth(width, this.userViewport), () => {
       if (!current()) throw new Error('The project was closed')
       return run()
     })
@@ -5706,10 +5762,7 @@ export class ProjectTab implements ChatPanelOwner {
       }
     }
     // The user's own, while the agent's check shows another for a moment.
-    const { name, size } = viewportSpec(
-      this.agentViewport.user ?? this.state.preview.viewport,
-      getPrefs().viewportPresets,
-    )
+    const { name, size } = viewportSpec(this.userViewport, getPrefs().viewportPresets)
     if (size) return { name, ...size, fixed: true }
     // Desktop lays out at the canvas's size (at any camera zoom): the width the agent is told.
     const area = this.previewArea()

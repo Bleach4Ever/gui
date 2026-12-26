@@ -7,10 +7,10 @@ import {
   VIEWPORT_SHORTCUTS,
   withShortcut,
 } from '../../../shared/shortcuts'
+import { TOUCH_DEVICES } from '../../../shared/touch-devices'
 import {
   type BoardState,
   type CustomViewport,
-  customSize,
   type DeviceViewport,
   frameViewport,
   hasDevServerConfig,
@@ -19,9 +19,13 @@ import {
   isViewport,
   type PreviewAgentState,
   type PreviewState,
+  rotate,
   type ToolbarMenuItem,
   type UpdateOffer,
+  type UprightViewport,
+  upright,
   VIEWPORTS,
+  type Viewport,
   type ViewportPreset,
   viewportSpec,
   type WindowState,
@@ -87,17 +91,6 @@ const VIEWPORT_ICONS: Record<DeviceViewport, IconComponent> = {
   tablet: Tablet,
   mobile: Smartphone,
 }
-/** Named like the View menu's items, with their shortcut; the tooltip adds the size. */
-const VIEWPORT_CHOICES = VIEWPORTS.map(({ id, name, size }) => {
-  const detail = size ? `${size.width} × ${size.height}` : 'fills the window'
-  return {
-    value: id,
-    label: name,
-    title: `${name} · ${detail}`,
-    icon: VIEWPORT_ICONS[id],
-    shortcut: VIEWPORT_SHORTCUTS[id],
-  }
-})
 const BOARD_TOOLS = [
   { value: 'move', label: 'Move', title: 'Move (V)', icon: MousePointer },
   { value: 'hand', label: 'Hand', title: 'Hand (H, or hold Space)', icon: Hand },
@@ -177,16 +170,9 @@ const FRAME_STEPS: FitStep[] = [
   { tool: 'select', to: 'hidden' },
 ]
 
-/** The viewports as the "…" menu lists them, with their keys. */
-const VIEWPORT_ITEMS: ToolbarMenuItem[] = VIEWPORT_CHOICES.map(({ value, label, shortcut }) => ({
-  type: 'radio',
-  id: `viewport:${value}`,
-  label,
-  shortcut,
-}))
-
 /** The size menu's way to add a size of the user's own (its sheet: viewport-sheet.tsx). */
 const CUSTOM_SIZE_ID = 'viewport:custom'
+const ROTATE_ID = 'viewport:rotate'
 
 /** The toolbar's padding at rest, and whether the chat sidebar is sliding beside it. */
 function useBar(state: WindowState, lights: boolean) {
@@ -236,7 +222,7 @@ export function Toolbar({ state }: { state: WindowState }) {
   }
   const presets = state.viewportPresets
   // A size of its own in a project that isn't one the user added is the agent's, checking a
-  // width for a moment.
+  // width for a moment. (Never on its side: Rotate makes it the user's.)
   const checking =
     isCustomViewport(preview.viewport) &&
     preview.agentViewport &&
@@ -537,54 +523,71 @@ function ChatButton({ visible }: { visible: boolean }) {
   )
 }
 
+/** A listed device by what it is, and any size that's no device's as one of its own. */
+function viewportIcon(viewport: UprightViewport): IconComponent {
+  if (isCustomViewport(viewport)) return Crop
+  const device = TOUCH_DEVICES.find(({ id }) => id === viewport)
+  if (device) return device.kind === 'phone' ? Smartphone : Tablet
+  return VIEWPORT_ICONS[viewport as DeviceViewport]
+}
+
 const isPreset = (presets: readonly ViewportPreset[], viewport: string) =>
   presets.some((preset) => preset.viewport === viewport)
 
 /**
  * The size menu: an open canvas frame's own size (`own`) first when it has one, and the size
- * showing when it's no other item's; then the viewports, the sizes the user added (`presets`)
- * and the phones this machine can show (a canvas has none), and last Custom Size….
+ * showing when it's no other item's; then the viewports, with their keys, the listed phones and
+ * tablets (Devices), the sizes the user added (`presets`) and the phones this machine can show
+ * (a canvas has none), and last Rotate and Custom Size….
  */
 function viewportItems(
   preview: PreviewState,
   own: CustomViewport | null,
   presets: readonly ViewportPreset[],
 ) {
-  const { viewport, target, devices } = preview
+  const { target, devices } = preview
+  const viewport = upright(preview.viewport)
+  const shown = target === 'web' ? `viewport:${viewport}` : `device:${target}`
+  const listed = TOUCH_DEVICES.map(({ id, name }) => ({ id: `viewport:${id}`, label: name }))
+  const inDevices = listed.some(({ id }) => id === shown)
   // One radio group, with no separator in it: Electron checks a group's first item when none
   // is, and Windows draws every item of a group with a circle. So the size showing always has
   // an item, even when it's none of the others: one deleted in Settings as it showed, or the
-  // agent's width the user kept.
-  const items: ToolbarMenuItem[] = [...VIEWPORT_ITEMS]
-  if (
-    target === 'web' &&
-    isCustomViewport(viewport) &&
-    viewport !== own &&
-    !isPreset(presets, viewport)
-  )
-    items.unshift({ type: 'radio', id: `viewport:${viewport}`, label: viewportSpec(viewport).name })
-  if (own) items.unshift({ type: 'radio', id: `viewport:${own}`, label: viewportSpec(own).name })
-  for (const preset of presets)
-    if (preset.viewport !== own)
-      items.push({
-        type: 'radio',
-        id: `viewport:${preset.viewport}`,
-        label: viewportSpec(preset.viewport, presets).name,
-      })
-  for (const kind of devices)
-    items.push({ type: 'radio', id: `device:${kind}`, label: DEVICE_NAMES[kind] })
-  const shown = target === 'web' ? `viewport:${viewport}` : `device:${target}`
+  // agent's width the user kept. While it's one of Devices, which has the check, no group.
+  const choice = (id: string, label: string, shortcut?: ShortcutId): ToolbarMenuItem => ({
+    type: inDevices ? 'checkbox' : 'radio',
+    id,
+    label,
+    shortcut,
+    checked: id === shown,
+  })
+  const size = (id: Viewport) => choice(`viewport:${id}`, viewportSpec(id, presets).name)
+  const unlisted = isCustomViewport(viewport) && viewport !== own && !isPreset(presets, viewport)
   return [
-    ...items.map((item) =>
-      item.type === 'separator' ? item : { ...item, checked: item.id === shown },
-    ),
+    ...(own ? [choice(`viewport:${own}`, viewportSpec(own).name)] : []),
+    ...(target === 'web' && unlisted ? [size(viewport)] : []),
+    ...VIEWPORTS.map(({ id, name }) => choice(`viewport:${id}`, name, VIEWPORT_SHORTCUTS[id])),
+    {
+      type: 'submenu',
+      label: 'Devices',
+      items: listed.map((item) => ({ ...item, type: 'checkbox', checked: item.id === shown })),
+    },
+    ...presets.filter((preset) => preset.viewport !== own).map((preset) => size(preset.viewport)),
+    ...devices.map((kind) => choice(`device:${kind}`, DEVICE_NAMES[kind])),
     { type: 'separator' },
+    {
+      id: ROTATE_ID,
+      label: 'Rotate',
+      shortcut: 'rotateViewport',
+      enabled: target === 'web' && rotate(viewport) !== null,
+    },
     { id: CUSTOM_SIZE_ID, label: 'Custom Size…' },
   ] satisfies ToolbarMenuItem[]
 }
 
 function chooseViewport(id: string) {
   if (id === CUSTOM_SIZE_ID) return gui.setViewportSheetOpen(true)
+  if (id === ROTATE_ID) return gui.rotateViewport()
   const device = id.replace(/^device:/, '')
   if (isDeviceKind(device)) return gui.setPreviewTarget(device)
   const viewport = id.replace(/^viewport:/, '')
@@ -624,8 +627,9 @@ export function PreviewAgentPill({ agent: using }: { agent: PreviewAgentState | 
 
 /**
  * The preview's size: the viewport showing, as its icon, which opens a menu of the others
- * (⌃1–⌃4 pick one straight away), and of the phones. A native menu, as it opens over the preview. `own` is a
- * size of its own: an open canvas frame's, or a width the agent is checking (`ownTitle` says which).
+ * (⌃1–⌃4 pick one straight away, ⌃5 turns it), and of the phones. A native menu, as it opens
+ * over the preview. `own` is a size of its own: an open canvas frame's, or a width the agent is
+ * checking (`ownTitle` says which).
  */
 function ViewportButton({
   preview,
@@ -642,42 +646,29 @@ function ViewportButton({
 }) {
   const button = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
-  const { viewport, target } = preview
+  const { target } = preview
+  const viewport = upright(preview.viewport)
   const isPhone = isDeviceKind(target)
-  const isOwn = !isPhone && Boolean(own && viewport === own)
-  // A size the user added, by its name, with its size in the tooltip.
-  const added = !isPhone && !isOwn ? customSize(viewport) : null
-  const addedName = viewportSpec(viewport, presets).name
-  const addedSize = added && `${added.width} × ${added.height}`
+  const isOwn = !isPhone && viewport === own
+  const { name, size } = viewportSpec(preview.viewport, isOwn ? [] : presets)
+  // Named, with its size in the tooltip: a size no one named by what it is.
+  const detail = size ? `${size.width} × ${size.height}` : 'fills the window'
+  const sizeTitle = `${name === detail ? 'Custom size' : name} · ${detail}`
   const current = isPhone
-    ? { label: DEVICE_NAMES[target], title: DEVICE_NAMES[target], icon: Smartphone }
-    : isOwn && own
-      ? {
-          label: viewportSpec(own).name,
-          title: `${agentChecking ? 'The agent’s check' : ownTitle} · ${viewportSpec(own).name}`,
-          icon: Crop,
-        }
-      : added
-        ? {
-            label: addedName,
-            title: `${addedName === addedSize ? 'Custom size' : addedName} · ${addedSize}`,
-            icon: Crop,
-          }
-        : (VIEWPORT_CHOICES.find((choice) => choice.value === viewport) ?? VIEWPORT_CHOICES[0])
-  const title =
-    agentChecking && !isPhone && !isOwn && current
-      ? `The agent’s check · ${current.title}`
-      : current?.title
+    ? { label: DEVICE_NAMES[target], title: DEVICE_NAMES[target] }
+    : isOwn
+      ? { label: name, title: `${agentChecking ? 'The agent’s check' : ownTitle} · ${name}` }
+      : { label: name, title: `${agentChecking ? 'The agent’s check · ' : ''}${sizeTitle}` }
   return (
     <Button
       ref={button}
       variant="ghost"
-      icon={current?.icon}
+      icon={isPhone ? Smartphone : viewportIcon(viewport)}
       trailingIcon={ChevronDown}
       aria-haspopup="menu"
       aria-expanded={open}
-      aria-label={`Viewport: ${current?.label}`}
-      title={title}
+      aria-label={`Viewport: ${current.label}`}
+      title={current.title}
       // An icon tool like its neighbours: their quiet color, and on while its menu is open.
       className={cn(
         HIT_AREA,
