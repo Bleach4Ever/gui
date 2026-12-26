@@ -6084,8 +6084,9 @@ export class ProjectTab implements ChatPanelOwner {
       }
       this.outsideApp = null
       // In WSL Gui installs and starts nothing: the card says what to run there. The user still
-      // agrees to the folder first, as their agent works in it all the same.
-      const wsl = await wslStart(project, defaultPm)
+      // agrees to the folder first, as their agent works in it all the same. Read with the project
+      // already, as it opened: a second look would show this card before the one that asks.
+      const wsl = setup?.wsl ?? (await wslStart(project, defaultPm))
       if (devServer !== this.resources.devServer) return
       if (wsl) {
         if (!(await this.confirmFolder(project, agreed))) return
