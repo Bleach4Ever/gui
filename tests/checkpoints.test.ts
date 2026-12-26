@@ -3074,3 +3074,15 @@ describe.skipIf(!gitRuns)('after git was killed in the middle of its work', () =
     })
   })
 })
+
+describe.skipIf(!gitRuns)('atomic canvas manifest temps', () => {
+  test('snapshots ignore canvas.json.*.tmp so undo/redo never treats them as external edits', async () => {
+    const root = project('canvas-tmp', { 'canvas.json': '{"version":1,"frames":[]}\n' })
+    const points = new Checkpoints(root, store, env)
+    const before = await points.snapshot('before')
+    put(root, 'canvas.json.d47beebf0446.tmp', '{"version":1,"frames":[{"id":"one"}]}\n')
+    const after = await points.snapshot('after')
+    expect(recorded(root, after)).toEqual(['canvas.json'])
+    expect(await points.diff(before, after)).toEqual([])
+  })
+})
