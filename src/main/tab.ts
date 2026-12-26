@@ -6080,10 +6080,20 @@ export class ProjectTab implements ChatPanelOwner {
         return
       }
       // The user's Node.js may be older than the project says it needs: then it runs on Gui's.
-      const onNode = needsNode(project, installs)
-      const pathFirst = onNode ? await this.guiNodeFor(project, devServer) : null
-      if (devServer !== this.resources.devServer || pathFirst === 'installing') return
-      devServer.setPathFirst(pathFirst)
+      let onGuis = false
+      const pickNode = async () => {
+        const pathFirst = needsNode(project, installs)
+          ? await this.guiNodeFor(project, devServer)
+          : null
+        if (devServer !== this.resources.devServer || pathFirst === 'installing') return false
+        devServer.setPathFirst(pathFirst)
+        onGuis = pathFirst !== null
+        return true
+      }
+      // Theirs is asked for its version in the project's folder: only once the project is allowed.
+      const allowed = await isTrusted(project.root)
+      if (allowed && !(await pickNode())) return
+      if (devServer !== this.resources.devServer) return
       if (this.state.setup?.node) this.patchSetup({ node: null })
       if (!project.devCommand) {
         if (!(await this.confirmFolder(project, agreed))) return
@@ -6103,14 +6113,11 @@ export class ProjectTab implements ChatPanelOwner {
       }
       if (!(await this.confirmScripts(project, installs, agreed))) return
       if (devServer !== this.resources.devServer) return
+      if (!allowed && !(await pickNode())) return
       this.watchStartFiles(project)
       const installed = installs.length === 0 || (await this.install(devServer, project, installs))
       // Only now is the framework here to say what it needs: a later version may ask for more.
-      if (onNode && installed && installs.length > 0 && !pathFirst) {
-        const newer = await this.guiNodeFor(project, devServer)
-        if (devServer !== this.resources.devServer || newer === 'installing') return
-        devServer.setPathFirst(newer)
-      }
+      if (installed && installs.length > 0 && !onGuis && !(await pickNode())) return
       // From now on a change to what it starts from restarts it; an install's own changes
       // to the lockfile came before this.
       const signature = await startSignature(project)
