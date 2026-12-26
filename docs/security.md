@@ -33,6 +33,14 @@ Main locates the element itself through the Chrome DevTools Protocol. Everything
 - String literals, attribute values, matching code, and other files in the project are left untouched.
 - Any edit that does not meet those rules goes to the agent with Gui's fixed message (`"Change this text."`). The old and new text travel in a fenced `<text_edit_…>` block, one line each, marked as untrusted like selected-element context, and stay separate from any queued message text even if you edit it.
 
+## Starting a project
+
+Nothing of a project runs until you agree on its card, which lists under **What runs** the scripts its own package.json files have the package manager run: the `dev` script and those before and after it (`predev`, `postdev`), and for an install the install scripts of the root, the app, and every other package of the workspace (those with the same script share a line, and past a few lines the card says how many are left). Gui keeps what you agreed to and asks again when any of it changes, whoever changed it.
+
+- When Gui can't look through a whole workspace (a package outside the project's folder, a file it can't read, tens of thousands of folders), the card says that more install scripts may run.
+- The card doesn't list what the packages you depend on run as they install, what a package manager's own project settings run (`.pnpmfile.cjs`, Yarn plugins), or the other scripts and tasks a listed script starts.
+- A start command you set in Gui is yours: Gui doesn't ask about it again.
+
 ## Terminals
 
 Terminals run your own login shell at the project root and start only when you open one. Nothing defined by the project runs on its own, though your shell's startup files run as they do in Terminal (so hooks like `direnv` react to the folder as usual). Only the window's own UI can send keystrokes to a terminal.

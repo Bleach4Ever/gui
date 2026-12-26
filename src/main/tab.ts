@@ -237,12 +237,14 @@ import {
 } from './start-commands'
 import {
   agreedScripts,
-  type CurrentScripts,
+  broughtUpToDate,
   changedInstalls,
+  installLines,
   isOwnAppPick,
   scriptsOf,
   startChanged,
   startKey,
+  startLines,
 } from './start-scripts'
 import {
   RestartLimit,
@@ -284,7 +286,6 @@ import {
   promptName,
   promptText,
   recordTrustedScripts,
-  scriptLines,
   type TrustedScripts,
   trust,
   trustedScripts,
@@ -403,10 +404,7 @@ const agentSettings = (what: 'project' | 'canvas') =>
 /** One agreement covers the agent too: the card says so under what runs. */
 const AGENT_TOO = `Your agent will work in this folder too. It loads ${agentSettings('project')}. Only start projects you trust.`
 /** A project trusted to run a start command set in Gui, and nothing of its own yet */
-const NOTHING_AGREED: TrustedScripts = { starts: {}, installs: null }
-/** The package.json a script is in, as the trust prompt names it: the app's folder's or the root's. */
-const packageFile = (appDir: string | null) =>
-  appDir ? `${promptName(appDir)}/package.json` : 'package.json'
+const NOTHING_AGREED: TrustedScripts = { starts: {}, hooks: {}, installs: null }
 /** An install that runs longer than this is stuck (a prompt, a hung download): Gui stops it. */
 const INSTALL_TIMEOUT_MS = 20 * 60_000
 /** What the logs say when the files the app starts from changed (`RestartLimit`). */
@@ -2846,16 +2844,20 @@ export class ProjectTab implements ChatPanelOwner {
     agreed: string | null,
   ) {
     const installing = installs.length > 0
-    const now = await scriptsOf(project)
+    const trusted = await isTrusted(project.root)
+    const kept = trusted ? await trustedScripts(project.root) : null
+    // Looking through a workspace takes a moment: only to install, or for what's never been kept.
+    const now = await scriptsOf(project, installing || (trusted && !kept?.hooks), defaultPm)
     const ask = (consent: ShownConsent, scripts: TrustedScripts) =>
-      this.askOnCard(project, consent, scripts, agreed, now.start)
-    if (await isTrusted(project.root)) {
-      const saved = await trustedScripts(project.root)
+      this.askOnCard(project, consent, scripts, agreed, JSON.stringify([now.start, now.hooks]))
+    if (trusted) {
       // Trusted before Gui kept what was agreed to: what it runs now is what was agreed.
-      if (!saved) {
+      if (!kept) {
         await this.keepScripts(project.root, agreedScripts(now, true, null))
         return this.agreed()
       }
+      const saved = kept.hooks ? kept : await broughtUpToDate(project, now, kept)
+      if (saved !== kept) await this.keepScripts(project.root, saved)
       // Only an app pick made on this checkout itself counts as consent to run its script.
       const picked = isOwnAppPick(getPrefs().apps, project.root, project.appDir)
       const changed = startChanged(project, now, saved, picked)
@@ -2873,9 +2875,9 @@ export class ProjectTab implements ChatPanelOwner {
       ]
       if (changed) {
         details.push({ text: `The dev server, ${this.startDescription(project)}:` })
-        details.push(...this.startScript(project))
+        details.push(...startLines(project, now))
       }
-      for (const key of installsChanged) details.push(...this.installScript(project, now, key))
+      details.push(...installLines(project, now.installs, installsChanged))
       if (installing) {
         const installed = this.installDescription(installs)
         details.push({ text: `Gui will install dependencies (${installed}) and start it.` })
@@ -2889,17 +2891,17 @@ export class ProjectTab implements ChatPanelOwner {
     // Scripts and folder names come from the project: shown cleaned up and cut short.
     const details: ConsentLine[] = []
     if (installing) {
-      const keys = Object.keys(now.installs)
-      const runs = keys.length > 0 ? ' Installing runs:' : ''
+      const scripts = installLines(project, now.installs, Object.keys(now.installs ?? {}))
+      const runs = scripts[0]?.script ? ' Installing runs:' : ''
       details.push({
         text: `Gui installs dependencies (${this.installDescription(installs)}).${runs}`,
       })
-      for (const key of keys) details.push(...this.installScript(project, now, key))
+      details.push(...scripts)
     }
     details.push({
       text: `${installing ? 'Then it' : 'Gui'} starts the dev server, ${this.startDescription(project)}:`,
     })
-    details.push(...this.startScript(project), { text: AGENT_TOO })
+    details.push(...startLines(project, now), { text: AGENT_TOO })
     return ask(
       { action: installing ? 'install' : 'start', changed: false, details },
       agreedScripts(now, installing, null),
@@ -3006,24 +3008,6 @@ export class ProjectTab implements ChatPanelOwner {
     // Trusted now, if it wasn't: the branch's name may open the worktree menu.
     void this.refreshBranch()
     return true
-  }
-
-  /**
-   * What starting the project runs, for the trust prompt: cut short past the limit, with
-   * the package.json that has all of it named. A start command set in Gui is in no file to
-   * read, so it is shown whole, as it was when it was set.
-   */
-  private startScript(project: ProjectInfo) {
-    const text = project.devScript ?? project.devCommand ?? ''
-    if (project.custom) return scriptLines(text, { max: MAX_START_COMMAND })
-    return scriptLines(text, { file: packageFile(project.appDir) })
-  }
-
-  /** "postinstall: patch-package", an install script for the trust prompt, as `startScript`. */
-  private installScript(project: ProjectInfo, now: CurrentScripts, key: string) {
-    // The app's own are keyed "folder: name" (`installScriptsOf`); the root's by name alone.
-    const file = packageFile(key.includes(': ') ? project.appDir : null)
-    return scriptLines(now.installs[key] ?? '', { label: `${promptName(key)}: `, file })
   }
 
   /** "bun run dev in apps/web", project text cleaned up. */
