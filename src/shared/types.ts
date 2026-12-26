@@ -93,6 +93,8 @@ export interface AgentHealth {
    * whether Gui can run that in the user's terminal (on Windows its button copies it)
    */
   update: { version: string; command: string; inTerminal: boolean } | null
+  /** It runs in WSL, so it can't work in Windows folders: the one to install is Windows' own */
+  inWsl?: boolean
   /** The CLI Gui runs for this agent, once found */
   binary: { source: AgentBinarySource; version: string } | null
   /** Its models and effort levels, as its last check reported them (before the user's choice) */
@@ -316,6 +318,8 @@ export interface ProjectSetup {
    * scripts changed since they agreed. Agreeing (`agreeToStart`) also lets the agent work in it.
    */
   consent?: SetupConsent | null
+  /** The project is inside WSL, where Gui can't start it: which Linux, and what to run there */
+  wsl?: { distro: string; command: string } | null
   /**
    * An env example file exists but no local env file does. `target` is the file
    * `createEnvFile` writes (gitignored), `created` once it has.

@@ -133,3 +133,25 @@ test('the chat shows it over the message box before anything is sent', () => {
     expect(renderToStaticMarkup(<AgentSetup meta={meta} />)).toContain('Set up OpenCode')
   }
 })
+
+// Issue #89: an OpenCode installed only in WSL. Trying again can't help; Windows' own can.
+test('an agent that runs in WSL is to be installed on Windows, in the chat and in Settings', () => {
+  const message =
+    'This OpenCode runs in WSL and can’t open Windows folders. Install OpenCode on Windows to use it in Gui.'
+  const inWsl = opencode({ status: 'error', message, update: null, inWsl: true })
+  const card = render(inWsl)
+  expect(card).toContain(message)
+  expect(card).toContain('Install from website')
+  expect(card).toContain('Check again')
+  expect(card).not.toContain('Try again')
+  expect(row(inWsl)).toContain(message)
+  expect(row(inWsl)).toContain('Install OpenCode from its website')
+
+  // Any other error, and an agent of the user's own with no install page, as they were.
+  for (const other of [{ inWsl: false }, { installUrl: null }]) {
+    const html = render({ ...inWsl, ...other })
+    expect(html).toContain('Try again')
+    expect(html).not.toContain('Install from website')
+    expect(row({ ...inWsl, ...other })).not.toContain('from its website')
+  }
+})

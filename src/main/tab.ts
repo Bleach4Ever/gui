@@ -224,6 +224,7 @@ import {
   packageManagerOf,
   recordInstalled,
   settleSetup,
+  wslStart,
 } from './setup'
 import type { StillView } from './sheet-stills'
 import { getShellEnv } from './shell-env'
@@ -254,7 +255,7 @@ import {
   startFilesBroken,
   startSignature,
 } from './start-watch'
-import { describeServer, logTail, startupFailure, startupReport } from './startup'
+import { describeServer, logTail, startupFailure, startupReport, WSL_START } from './startup'
 import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
 import { ChatPanel, type ChatPanelOwner } from './tab-chat-panel'
 import {
@@ -311,6 +312,7 @@ import { Website, type WebsiteHooks } from './website'
 import { focusWindow, showWindow } from './window-presentation'
 import { lookupProjectSetting, mainWorktreeRoot } from './worktree'
 import { hasOtherWorktree, listWorktrees, worktreeFolder, worktreeName } from './worktrees'
+import { runsInWsl, wslFolder } from './wsl'
 
 export type { TabHost, TabState } from './tab-host'
 
@@ -3242,6 +3244,12 @@ export class ProjectTab implements ChatPanelOwner {
     void this.retryStartup()
   }
 
+  /** The WSL card's Copy: exactly what it shows. */
+  copyWslCommand() {
+    const command = this.state.setup?.wsl?.command
+    if (command) clipboard.writeText(command)
+  }
+
   stopDevServer() {
     const devServer = this.resources.devServer
     if (!devServer) return
@@ -6075,6 +6083,15 @@ export class ProjectTab implements ChatPanelOwner {
         }
       }
       this.outsideApp = null
+      // In WSL Gui installs and starts nothing: the card says what to run there. The user still
+      // agrees to the folder first, as their agent works in it all the same.
+      const wsl = await wslStart(project, defaultPm)
+      if (devServer !== this.resources.devServer) return
+      if (wsl) {
+        if (!(await this.confirmFolder(project, agreed))) return
+        if (devServer === this.resources.devServer) this.patchSetup({ wsl })
+        return
+      }
       const installs = project.devCommand ? await this.installsFor(project) : []
       if (devServer !== this.resources.devServer) return
       // Nothing can install or run without Node.js, nor can the agent build an app with it:
@@ -6199,8 +6216,9 @@ export class ProjectTab implements ChatPanelOwner {
     if (!remote && appeared) this.showSavedTarget()
   }
 
-  /** What to install before starting: after a failed install, all of it again. */
+  /** What to install before starting: after a failed install, all of it again. Nothing in WSL. */
   private async installsFor(project: ProjectInfo) {
+    if (wslFolder(project.root)) return []
     if (this.state.setup?.dependencies === 'failed') return installTargets(project, defaultPm)
     return installsNeeded(project, defaultPm)
   }
@@ -6213,6 +6231,7 @@ export class ProjectTab implements ChatPanelOwner {
   private async packagesToRepair(devServer: DevServer, otherSystem: boolean) {
     const { project } = this.state
     if (!project?.devCommand || devServer !== this.resources.devServer) return null
+    if (wslFolder(project.root)) return null
     const { repaired } = this.resources
     const broken = (await installsToRepair(project, otherSystem, defaultPm)).filter(
       ({ dir, stamp }) => !repaired.has(`${dir}\0${stamp}`),
@@ -6460,10 +6479,13 @@ export class ProjectTab implements ChatPanelOwner {
     try {
       await devServer.stopAndWait()
       const { project } = await detectProject(root, dir, defaultPm)
-      const env = await detectEnv(root, project.appDir)
+      const [env, wsl] = await Promise.all([
+        detectEnv(root, project.appDir),
+        wslStart(project, defaultPm),
+      ])
       if (devServer !== this.resources.devServer) return
       devServer.setCwd(appRoot(project))
-      this.patch({ project, setup: this.nextSetup({ apps: null, env }) })
+      this.patch({ project, setup: this.nextSetup({ apps: null, env, wsl }) })
       this.showSavedTarget()
     } finally {
       if (this.switchingApp === devServer) this.switchingApp = null
@@ -6689,6 +6711,7 @@ export class ProjectTab implements ChatPanelOwner {
       await saveStartCommand(project.root, start)
       return this.restartForAgent()
     }
+    if (wslFolder(project.root) && !runsInWsl(start.command)) return WSL_START
     const where = start.dir ? ` in the ${promptName(start.dir)} folder` : ''
     const address = start.url ? `, at ${promptName(start.url)}` : ''
     const agreed = await this.askToTrust(
@@ -7963,7 +7986,8 @@ export class ProjectTab implements ChatPanelOwner {
               : {
                   label: 'Start Dev Server',
                   enabled:
-                    hasDevServerConfig(this.state.project) || !!this.state.project?.staticSite,
+                    !this.state.setup?.wsl &&
+                    (hasDevServerConfig(this.state.project) || !!this.state.project?.staticSite),
                   click: () => this.startDevServer(),
                 },
             { label: 'Stop Dev Server', enabled: running, click: () => this.stopDevServer() },

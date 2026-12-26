@@ -1436,6 +1436,7 @@ function registerIpc() {
       if (win?.win.webContents === event.sender) await win.activeTab.replaceRunningApp()
     }),
   )
+  handleLegacy(Invoke.copyWslCommand, (event) => requireTab(event).copyWslCommand())
   handleLegacy(Invoke.chatSetUpAgent, (event) => requireTab(event).setUpAgent())
   handleLegacy(Invoke.loadCommands, (event) => tabFor(event)?.loadCommands())
   handleLegacy(Invoke.setProvider, async (event, value: unknown) => {
@@ -2296,6 +2297,7 @@ function syncedItemStates(): Record<string, SyncedItem> {
       visible: !isAttached && !serverRunning,
       enabled:
         localProject &&
+        !tab?.state.setup?.wsl &&
         (hasDevServerConfig(tab?.state.project) || !!tab?.state.project?.staticSite),
     },
     [STOP_SERVER_ITEM]: { visible: !isAttached, enabled: serverRunning },
