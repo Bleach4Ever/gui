@@ -38,7 +38,7 @@ import { realRelative } from './project'
 import { isOwnApp, RefusalReader } from './running-app'
 import { getShellEnv, loginShellPath } from './shell-env'
 import { assertSafeLogPath, validateStartCommandUrl } from './start-commands'
-import { isRunnerLine, looksLikeError } from './startup'
+import { CauseReader } from './startup'
 import { StaticServer } from './static-server'
 
 const PROBE_TIMEOUT_MS = 120_000
@@ -80,6 +80,9 @@ const DONE = new RegExp(`${DONE_TITLE}(?:\u0007|${ESC}\\\\)`)
  * to cmd.exe, so `call` can't read it differently. (`call if` isn't a thing.)
  */
 const PLAIN_COMMAND = /^(?!if )[\w@.:\\/-]+( [\w@.:\\/-]+)*$/i
+
+/** The frames of npm's progress spinner, which it leaves in front of the next line. */
+const SPINNER = /^[\s\u2800-\u28ff]+/
 
 const stripAnsi = (text: string) => text.replace(ANSI, '')
 
@@ -133,8 +136,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
    * (install what's missing, and start again), or null when there's nothing Gui can do.
    */
   repair: ((otherSystem: boolean) => Promise<(() => void) | null>) | null = null
-  /** This run's first line that reads like an error, and its last that isn't the runner's */
-  private cause = { first: '', last: '' }
+  /** This run's output, read for the line that says why it failed */
+  private cause = new CauseReader()
   private proc: IPty | null = null
   /** Built-in loopback server for plain HTML folders without a package.json dev script. */
   private staticServer: StaticServer | null = null
@@ -264,7 +267,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.partial = ''
     this.printed = []
     this.local.clear()
-    this.cause = { first: '', last: '' }
+    this.cause = new CauseReader()
     this.refusal = new RefusalReader()
     this.otherSystem = false
     this.lastOutput = Date.now()
@@ -371,7 +374,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.partial = ''
     this.printed = []
     this.local.clear()
-    this.cause = { first: '', last: '' }
+    this.cause = new CauseReader()
     this.lastOutput = Date.now()
     this.update({
       status: 'starting',
@@ -440,7 +443,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.partial = ''
     this.printed = []
     this.local.clear()
-    this.cause = { first: '', last: '' }
+    this.cause = new CauseReader()
     this.attachLogState = { ino: null, offset: 0, notice: null }
     this.update({
       status: 'starting',
@@ -495,7 +498,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const run = ++this.run
     const env = await getShellEnv()
     if (run !== this.run) return null
-    this.cause = { first: '', last: '' }
+    this.cause = new CauseReader()
     if (this.state.errorLine) this.update({ errorLine: '' })
 
     let proc: IPty
@@ -777,11 +780,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.write(chunk)
     const parts = (this.partial + chunk).split(/\r\n|\n|\r/)
     this.partial = (parts.pop() ?? '').slice(-8000)
-    const lines = parts.map((line) => stripAnsi(line).trim()).filter(Boolean)
+    const lines = parts.map((line) => stripAnsi(line).replace(SPINNER, '').trim()).filter(Boolean)
     for (const line of lines) {
-      if (isRunnerLine(line)) continue
-      this.cause.last = line
-      if (!this.cause.first && looksLikeError(line)) this.cause.first = line
+      this.cause.read(line)
     }
     // Install output isn't a problem with the app.
     if (!this.task) {
@@ -974,7 +975,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
 
   /** What a failed run says went wrong (`DevServerState.errorLine`), cut short. */
   private causeLine() {
-    return (this.cause.first || this.cause.last).slice(0, 300)
+    return this.cause.line.slice(0, 300)
   }
 
   /** Chatty servers print constantly; coalesce status-line updates. */

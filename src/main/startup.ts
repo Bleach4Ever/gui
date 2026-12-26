@@ -55,16 +55,20 @@ export function logTail(logs: string, lines: number) {
 
 /**
  * A package manager's own line about the script it ran ("error: script "dev" exited with code
- * 1", npm's ELIFECYCLE), or a stack frame: never the cause, which came before it.
+ * 1", npm's ELIFECYCLE), a stack frame, or what Node.js and Next.js print around an error: never
+ * the cause, which is another line.
  */
 const RUNNER_LINE = [
   /^(error: )?script ".*" exited with code/i,
-  /^npm (ERR!|error) (code|path|command|errno|signal|Lifecycle|A complete log|Failed at)/i,
+  /^npm (ERR!|error) (code|path|command|errno|signal|syscall|Lifecycle|A complete log|Failed at)/i,
   /ELIFECYCLE|ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL/,
   /^error Command failed with exit code/i,
   /^info Visit https:\/\/yarnpkg\.com/i,
   /^at\s/,
-  /^\$ /,
+  /^[$>] /,
+  /^Node\.js v\d\S*$/,
+  /^Stack trace:$/i,
+  /^⨯ Failed to start server$/,
 ]
 
 export function isRunnerLine(line: string) {
@@ -73,10 +77,35 @@ export function isRunnerLine(line: string) {
 
 /** Words that mark the line saying what went wrong ("Error: Cannot find module './config'"). */
 const ERROR_LINE =
-  /\b(error|ERR!|fail(ed|ure)?|cannot|can't|could not|couldn't|not found|unexpected|EADDRINUSE|EACCES|ENOENT|exception|traceback|panic)\b/i
+  /\b(\w*error|fail(ed|ure)?|cannot|can't|could not|couldn't|not found|unexpected|EADDRINUSE|EACCES|ENOENT|exception|traceback|panic)\b|\bERR!/i
 
 export function looksLikeError(line: string) {
   return ERROR_LINE.test(line) && !isRunnerLine(line)
+}
+
+/** What a run printed, down to the line that says why it failed. */
+export class CauseReader {
+  private first = ''
+  private last = ''
+
+  read(line: string) {
+    // The marker under a line of code that Node.js shows ("throw er; // Unhandled 'error' event"):
+    // the error itself comes after it.
+    if (/^\^+$/.test(line)) {
+      if (this.first === this.last) this.first = ''
+      this.last = ''
+      return
+    }
+    if (isRunnerLine(line)) return
+    this.last = line
+    // "error when starting dev server:" only announces it.
+    if (!this.first && !line.endsWith(':') && looksLikeError(line)) this.first = line
+  }
+
+  /** The first line that reads like an error, or else the last that isn't the runner's */
+  get line() {
+    return this.first || this.last
+  }
 }
 
 /** Where getting the app running stopped; null while it's on its way or running. */
