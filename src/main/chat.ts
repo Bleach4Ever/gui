@@ -2011,6 +2011,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
         status = 'cancelled'
         return
       }
+      // Unless typing did already. The turn's own checkpoint is still taken once the agent is up.
+      void this.checkpoints.storeEarly()
       const { agent, info } = await this.ensureAgent(record)
       if (stopped()) {
         status = 'cancelled'
@@ -2403,6 +2405,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       // Given up meanwhile (stopEarly), or no longer this chat's to start.
       if (this.warming !== run || this.epoch !== epoch || this.lock || this.agent)
         return { started: false }
+      void this.checkpoints.storeEarly()
       await this.ensureAgent(null)
       return { started: true }
     }
