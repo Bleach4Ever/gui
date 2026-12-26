@@ -783,7 +783,22 @@ function WslCard({
     <SetupCard
       icon={SquareTerminal}
       heading="Start your app in WSL"
-      detail={`This project is inside WSL, and Gui can’t start apps there yet. Run this in your ${wsl.distro} terminal, then connect Gui to the address it prints.`}
+      detail={
+        <>
+          <p>
+            This project is inside WSL, and Gui can’t start apps there yet. Run this in your{' '}
+            {wsl.distro} terminal, then connect Gui to the address it prints.
+          </p>
+          {/* With the words, not under the button: running it comes first */}
+          <div className="pt-2 text-fg">
+            <CommandToCopy
+              command={wsl.command}
+              label="Copy the command"
+              onCopy={() => gui.copyWslCommand()}
+            />
+          </div>
+        </>
+      }
       actions={(change) => (
         <Button {...change} variant="primary">
           Connect
@@ -792,13 +807,7 @@ function WslCard({
       env={env}
       start={project}
       running
-    >
-      <CommandToCopy
-        command={wsl.command}
-        label="Copy the command"
-        onCopy={() => gui.copyWslCommand()}
-      />
-    </SetupCard>
+    />
   )
 }
 

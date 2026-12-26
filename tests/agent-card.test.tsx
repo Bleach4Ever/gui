@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { AgentHealth, ChatMeta } from '../src/shared/types'
+import { type AgentHealth, type ChatMeta, needsSetup } from '../src/shared/types'
 
 // The renderer's modules reach for `window.gui` as they load; provide a minimal stand-in.
 const realWindow = globalThis.window
@@ -146,6 +146,10 @@ test('an agent that runs in WSL is to be installed on Windows, in the chat and i
   expect(card).not.toContain('Try again')
   expect(row(inWsl)).toContain(message)
   expect(row(inWsl)).toContain('Install OpenCode from its website')
+  // Messages wait behind that card, as for one that isn't installed: sending again can't help.
+  expect(needsSetup(inWsl)).toBe(true)
+  expect(shouldShowAgentSetup({ agent: inWsl, queuePauseReason: null } as ChatMeta)).toBe(true)
+  expect(needsSetup({ ...inWsl, inWsl: false })).toBe(false)
 
   // Any other error, and an agent of the user's own with no install page, as they were.
   for (const other of [{ inWsl: false }, { installUrl: null }]) {

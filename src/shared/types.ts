@@ -133,8 +133,9 @@ export interface RecentModel {
 }
 
 /**
- * The agent can't take a message until the user sets it up: it isn't installed or signed in or is
- * too old, or that's being dealt with right now. A chat holds messages until it's ready.
+ * The agent can't take a message until the user sets it up: it isn't installed (or only in WSL) or
+ * signed in or is too old, or that's being dealt with right now. A chat holds messages until it's
+ * ready.
  */
 export function needsSetup(health: AgentHealth | null) {
   const status = health?.status
@@ -144,7 +145,8 @@ export function needsSetup(health: AgentHealth | null) {
     status === 'signed-out' ||
     status === 'signing-in' ||
     status === 'too-old' ||
-    status === 'updating'
+    status === 'updating' ||
+    (status === 'error' && !!health?.inWsl)
   )
 }
 
