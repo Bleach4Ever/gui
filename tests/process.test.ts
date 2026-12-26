@@ -118,6 +118,25 @@ describe('child process env', () => {
     expect(env.BROWSER).toBeUndefined()
   })
 
+  test('questions no one can answer are switched off where asked, never over the user’s own answer', () => {
+    const off = {
+      NUXT_TELEMETRY_DISABLED: '1',
+      NG_CLI_ANALYTICS: 'false',
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
+    }
+    expect(childEnv({ PATH: '/usr/bin' }, {}, { questions: 'none' })).toMatchObject(off)
+    // A terminal of the user's own, an agent, a sign-in: as they are.
+    expect(childEnv({ PATH: '/usr/bin' }, {}, { windows: false })).toEqual({ PATH: '/usr/bin' })
+
+    const own = { NG_CLI_ANALYTICS: 'true', NUXT_TELEMETRY_DISABLED: '' }
+    expect(childEnv(own, {}, { questions: 'none' })).toMatchObject({ ...off, ...own })
+    // Windows takes a name in any case for the same one; a Unix app doesn't.
+    const lower = { ng_cli_analytics: 'true' }
+    const windows = childEnv(lower, {}, { questions: 'none', windows: true })
+    expect(windows).toMatchObject(lower)
+    expect(windows.NG_CLI_ANALYTICS).toBeUndefined()
+  })
+
   test('Windows children always set NoDefaultCurrentDirectoryInExePath=1', () => {
     expect(
       childEnv({ Path: 'C:\\Windows' }, {}, { windows: true }).NoDefaultCurrentDirectoryInExePath,

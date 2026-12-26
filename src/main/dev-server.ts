@@ -759,6 +759,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         ...extra,
       },
       browser: 'none',
+      questions: 'none',
     })
     this.proc = proc
     // Registered before the caller's exit handler, which has run by the time this settles.

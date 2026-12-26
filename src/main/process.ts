@@ -112,16 +112,28 @@ export const isElectronFlag = (key: string, windows = IS_WINDOWS) => {
 }
 
 /**
+ * Questions tools ask before they do anything, switched off for what Gui runs in its log, where
+ * no one can type an answer: Nuxt's and Angular's about usage data (off, as nobody said yes),
+ * and Corepack's before it downloads the package manager the project names.
+ */
+const NO_QUESTIONS = {
+  NUXT_TELEMETRY_DISABLED: '1',
+  NG_CLI_ANALYTICS: 'false',
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
+}
+
+/**
  * Drops leftover session markers, Electron flags, and the AppImage's runtime env from `env`.
  * NODE_OPTIONS stays when the user's profile set it (their project may need its memory limit),
  * but not Gui's own, nor for a Node that is Electron: that one ends at once on an option it
  * doesn't have (`--openssl-legacy-provider`). Keys in `extra` are applied after, so an adapter
- * can set CODEX_PATH / CLAUDE_CODE_EXECUTABLE.
+ * can set CODEX_PATH / CLAUDE_CODE_EXECUTABLE. `questions: 'none'` never replaces an answer the
+ * user has set.
  */
 export function childEnv(
   base: NodeJS.ProcessEnv,
   extra: Record<string, string | undefined> = {},
-  options: { browser?: 'none' | false; windows?: boolean } = {},
+  options: { browser?: 'none' | false; questions?: 'none'; windows?: boolean } = {},
 ): NodeJS.ProcessEnv {
   const { windows = IS_WINDOWS } = options
   const nodeOptions = base !== process.env && !extra.ELECTRON_RUN_AS_NODE
@@ -146,6 +158,12 @@ export function childEnv(
   }
   for (const [key, value] of Object.entries(extra)) set(key, value)
   if (options.browser === 'none') set('BROWSER', 'none')
+  if (options.questions === 'none') {
+    const answered = new Set(Object.keys(env).map((key) => envName(key, windows)))
+    for (const [key, value] of Object.entries(NO_QUESTIONS)) {
+      if (!answered.has(key)) set(key, value)
+    }
+  }
   // Windows: keep cmd.exe and libuv from resolving bare commands out of the project's cwd.
   if (windows) set('NoDefaultCurrentDirectoryInExePath', '1')
   return env
@@ -237,6 +255,7 @@ export function spawnProcess(
 export interface SpawnPtyOptions extends IPtyForkOptions {
   extra?: Record<string, string | undefined>
   browser?: 'none' | false
+  questions?: 'none'
 }
 
 /**
@@ -258,11 +277,11 @@ function withWorkers<T>(start: () => T): { made: T; workers: Worker[] } {
 
 /** Starts `file` on a fresh PTY (terminals, dev servers) with the same env scrub as spawn. */
 export function spawnPty(file: string, args: string[] | string, options: SpawnPtyOptions): IPty {
-  const { extra = {}, browser, env, ...rest } = options
+  const { extra = {}, browser, questions, env, ...rest } = options
   const start = () =>
     nodeSpawnPty(file, args, {
       ...rest,
-      env: childEnv(env ?? process.env, extra, { browser }),
+      env: childEnv(env ?? process.env, extra, { browser, questions }),
     })
   const { made: pty, workers } = IS_WINDOWS ? withWorkers(start) : { made: start(), workers: [] }
   running.add(pty)
