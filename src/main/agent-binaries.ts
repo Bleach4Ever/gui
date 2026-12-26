@@ -12,7 +12,7 @@ import { askForTheRest, type DownloadProgress, download } from './download'
 import { DetailedError } from './errors'
 import { folderFor } from './node-paths'
 import { tarPath } from './os'
-import { execFile } from './process'
+import { execFile, readLimit } from './process'
 import { getShellEnv } from './shell-env'
 
 declare const __GUI_AGENT_BINARIES__: AgentBinaries
@@ -151,7 +151,7 @@ export function readCliVersion(
   timeoutMs = VERSION_TIMEOUT_MS,
 ): Promise<VersionRead> {
   return new Promise((resolve) => {
-    execFile(path, ['--version'], { timeout: timeoutMs, env }, (error, stdout) => {
+    execFile(path, ['--version'], { ...readLimit(timeoutMs), env }, (error, stdout) => {
       const version = parseVersion(String(stdout ?? ''))
       if (version) return resolve({ version: version.join('.') })
       const command = `\`${path} --version\``
