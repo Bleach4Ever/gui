@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { ProjectInfo } from '../src/shared/types'
@@ -246,6 +246,117 @@ describe('the install scripts the card is about', () => {
       ...own,
       ...[10, 11, 12, 13, 14].map((i) => `packages/p${i}: prepare: build ${i}`),
       '35 more install scripts are not shown. Read them in the other packages’ package.json files before you start it.',
+    ])
+  })
+})
+
+describe('an install that belongs to a workspace from further up', () => {
+  const MORE = {
+    text: 'Gui couldn’t look through all of its packages, so more install scripts may run.',
+  }
+  const app = { dependencies: { zod: '4' }, scripts: { dev: 'vite', postinstall: 'own' } }
+  const lines = async (project: ProjectInfo) => {
+    const { installs } = await scriptsOf(project, true)
+    return installLines(project, installs, Object.keys(installs ?? {}))
+  }
+  const own = (label: string) => ({ text: `${label}postinstall: own`, script: true })
+
+  // Each has the package manager go up to `top`, whose scripts then run too.
+  const CASES: Record<string, (packageManager: string) => { top: string; open: ProjectInfo }> = {
+    'only a folder of it is open': (packageManager) => {
+      const top = scratch()
+      write(top, {
+        'package.json': { workspaces: ['apps/*'], scripts: { postinstall: 'top' } },
+        'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+        'apps/web/package.json': { ...app, packageManager },
+      })
+      return { top, open: info(join(top, 'apps/web')) }
+    },
+    'its package.json can’t be read': (packageManager) => {
+      const top = scratch()
+      write(top, {
+        'package.json': `// ours\n{"workspaces":["apps/*"],"scripts":{"postinstall":"top"}}`,
+        'apps/web/package.json': { ...app, packageManager },
+      })
+      return { top, open: info(top, { appDir: 'apps/web' }) }
+    },
+    'it’s between the root and the app': (packageManager) => {
+      const root = scratch()
+      write(root, {
+        'package.json': { name: 'all' },
+        'sites/package.json': { workspaces: ['*'], scripts: { postinstall: 'top' } },
+        'sites/pnpm-workspace.yaml': 'packages:\n  - "*"\n',
+        'sites/web/package.json': { ...app, packageManager },
+      })
+      return { top: join(root, 'sites'), open: info(root, { appDir: 'sites/web' }) }
+    },
+  }
+  for (const [name, make] of Object.entries(CASES)) {
+    for (const packageManager of ['npm', 'pnpm', 'bun', 'yarn']) {
+      // pnpm goes by pnpm-workspace.yaml alone.
+      if (packageManager === 'pnpm' && name.includes('read')) continue
+      test(`says that more may run when ${name}, with ${packageManager}`, async () => {
+        const { open } = make(packageManager)
+        const label = open.appDir ? `${open.appDir}: ` : ''
+        expect(await lines(open)).toEqual([own(label), MORE])
+      })
+    }
+
+    test(`isn’t asked about on updating Gui when ${name}, but is once those scripts change`, async () => {
+      const { top, open } = make('bun')
+      const now = await scriptsOf(open, true)
+      const key = open.appDir ? `${open.appDir}: postinstall` : 'postinstall'
+      // As alpha.55 kept it
+      const saved = await broughtUpToDate(open, now, {
+        starts: { [now.app]: now.start },
+        installs: { [key]: 'own' },
+      })
+      expect(startChanged(open, now, saved, false)).toBe(false)
+      expect(changedInstalls(saved.installs, now.installs)).toEqual([])
+
+      const file = join(top, 'package.json')
+      writeFileSync(file, readFileSync(file, 'utf8').replace('"top"', '"other"'))
+      const later = await scriptsOf(open, true)
+      const changed = changedInstalls(saved.installs, later.installs)
+      expect(installLines(open, later.installs, changed)).toEqual([MORE])
+    })
+  }
+
+  test('says nothing of a workspace that runs nothing more, or isn’t the app’s', async () => {
+    const top = scratch()
+    const open = info(join(top, 'apps/web'))
+    write(top, { 'apps/web/package.json': app, 'apps/docs/package.json': { name: 'docs' } })
+    const workspaces = ['apps/*']
+    write(top, { 'package.json': { workspaces, scripts: { dev: 'turbo dev' } } })
+    expect(await lines(open)).toEqual([own('')])
+    const saved = (await scriptsOf(open, true)).installs
+    // Another edit up there isn't one to ask about.
+    write(top, { 'package.json': { workspaces, name: 'renamed', scripts: { dev: 'x' } } })
+    expect(changedInstalls(saved, (await scriptsOf(open, true)).installs)).toEqual([])
+    // Another package's script is.
+    write(top, { 'apps/docs/package.json': { scripts: { postinstall: 'docs' } } })
+    expect(await lines(open)).toEqual([own(''), MORE])
+
+    write(top, { 'package.json': { workspaces: ['libs/*'], scripts: { postinstall: 'top' } } })
+    expect(await lines(open)).toEqual([own('')])
+    // pnpm stops at the first pnpm-workspace.yaml, here the app's.
+    write(top, {
+      'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+      'apps/web/package.json': { ...app, packageManager: 'pnpm@12.0.0' },
+      'apps/web/pnpm-workspace.yaml': 'packages: []\n',
+    })
+    expect(await lines(open)).toEqual([own('')])
+  })
+
+  test('a root that lists its scripts one by one doesn’t say it as well', async () => {
+    const root = scratch()
+    write(root, {
+      'package.json': { workspaces: ['{apps,libs}/*'], scripts: { postinstall: 'top' } },
+      'apps/web/package.json': app,
+    })
+    expect(await lines(info(root, { appDir: 'apps/web' }))).toEqual([
+      { text: 'postinstall: top', script: true },
+      own('apps/web: '),
     ])
   })
 })

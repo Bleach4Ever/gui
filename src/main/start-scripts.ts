@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { realpath } from 'node:fs/promises'
+import { dirname, join, relative, sep } from 'node:path'
 import type { ConsentLine, PackageManager, ProjectInfo } from '../shared/types'
-import { exists, type PackageManagerFallback, readPackageJson } from './project'
+import { exists, hasPackageJson, type PackageManagerFallback, readPackageJson } from './project'
 import { fileStamp, installTargets } from './setup'
 import { MAX_START_COMMAND } from './start-commands'
 import { promptName, scriptLines, type TrustedScripts } from './trust'
-import { inBatches, workspacePackages } from './workspace-packages'
+import { inBatches, type WorkspacePackages, workspacePackages } from './workspace-packages'
 
 const EVERYWHERE = ['preinstall', 'install', 'postinstall']
 const PREPARE = ['preprepare', 'prepare', 'postprepare']
@@ -76,27 +77,17 @@ async function installScriptsOf(
     if (await exists(join(root, 'pnpm-workspace.yaml')))
       targets.push({ dir: '', packageManager: 'pnpm' })
   }
+  const listed = await Promise.all(targets.map(({ dir }) => realFolder(join(root, dir))))
   let size = 0
-  for (const { dir, packageManager } of targets) {
-    const names = INSTALL_SCRIPTS[packageManager]
+  for (const [i, { dir, packageManager }] of targets.entries()) {
     const workspace = await workspacePackages(root, dir, packageManager)
-    for (const each of workspace.missed) missed.add(each)
-    const packages = await inBatches([dir, ...workspace.dirs], async (each) => {
-      const scripts = await scriptsIn(
-        join(root, each),
-        each === dir ? names.root : names.packages,
-        packageManager,
-      )
-      return { each, scripts }
-    })
-    for (const { each, scripts } of packages) {
-      if (typeof scripts === 'string') missed.add(`${each} ${scripts}`)
-      else
-        for (const [name, body] of scripts) {
-          size += body.length
-          if (size > MAX_SCRIPT_TEXT) missed.add('scripts')
-          else found[each ? `${each}: ${name}` : name] = body
-        }
+    const { scripts, unread } = await workspaceScripts(root, dir, packageManager, workspace)
+    const above = await unlistedAbove(listed[i] ?? '', packageManager, listed)
+    for (const each of [...workspace.missed, ...unread, ...above]) missed.add(each)
+    for (const [key, body] of scripts) {
+      size += body.length
+      if (size > MAX_SCRIPT_TEXT) missed.add('scripts')
+      else found[key] = body
     }
   }
   if (missed.size > 0) {
@@ -106,6 +97,62 @@ async function installScriptsOf(
   }
   return found
 }
+
+/**
+ * The scripts an install in `dir` runs there and in the packages of its workspace, by key, and
+ * those Gui can't read.
+ */
+async function workspaceScripts(
+  root: string,
+  dir: string,
+  packageManager: PackageManager,
+  { dirs }: WorkspacePackages,
+) {
+  const names = INSTALL_SCRIPTS[packageManager]
+  const packages = await inBatches([dir, ...dirs], async (each) => {
+    const own = each === dir ? names.root : names.packages
+    return { each, found: await scriptsIn(join(root, each), own, packageManager) }
+  })
+  const scripts: [key: string, body: string][] = []
+  const unread: string[] = []
+  for (const { each, found } of packages) {
+    if (typeof found === 'string') unread.push(`${each} ${found}`)
+    else for (const [name, body] of found) scripts.push([each ? `${each}: ${name}` : name, body])
+  }
+  return { scripts, unread }
+}
+
+/**
+ * What an install in `dir` runs that isn't in any of the `listed` folders: package managers look
+ * for a workspace that it's part of in every folder above, also outside the project, and install
+ * that. The card says there's more; what this gives changes when those scripts do.
+ */
+async function unlistedAbove(dir: string, packageManager: PackageManager, listed: string[]) {
+  const pnpm = packageManager === 'pnpm'
+  // pnpm goes by the nearest of these, whether it lists the folder or not.
+  const isPnpmWorkspace = (at: string) => exists(join(at, 'pnpm-workspace.yaml'))
+  const unlisted: string[] = []
+  if (pnpm && (await isPnpmWorkspace(dir))) return unlisted
+  for (let below = dir, at = dirname(dir); at !== below; below = at, at = dirname(at)) {
+    if (pnpm ? !(await isPnpmWorkspace(at)) : !(await hasPackageJson(at))) continue
+    if (!pnpm && !(await readPackageJson(at))) {
+      unlisted.push(await fileStamp(join(at, 'package.json')))
+      continue
+    }
+    const path = relative(at, dir).split(sep).join('/')
+    const workspace = await workspacePackages(at, '', packageManager)
+    if (!pnpm && workspace.missed.length === 0 && !workspace.dirs.includes(path)) continue
+    if (listed.includes(at)) break
+    const { scripts, unread } = await workspaceScripts(at, '', packageManager, workspace)
+    const others = scripts.filter(([key]) => keyParts(key)[0] !== path)
+    const all = [...workspace.missed, ...unread, ...others.flat()]
+    if (all.length > 0) unlisted.push(JSON.stringify(all))
+    break
+  }
+  return unlisted
+}
+
+const realFolder = (path: string) => realpath(path).catch(() => path)
 
 /** The scripts of `names` in a folder's package.json; a stamp of one Gui can't read. */
 async function scriptsIn(dir: string, names: string[], packageManager: PackageManager) {
