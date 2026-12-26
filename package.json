@@ -46,7 +46,7 @@
     "ghostty-web": "0.4.0",
     "node-pty": "1.1.0",
     "pi-acp": "0.0.34",
-    "semver": "~7.7.4",
+    "semver": "~7.8.6",
     "source-map-js": "^1.2.2",
     "zod": "^4.6.7"
   },
