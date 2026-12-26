@@ -58,19 +58,20 @@ function keyParts(key: string): [folder: string, name: string] {
 
 /**
  * The scripts an install of the project runs, by "name" for the root's and "folder: name" for a
- * package's. Installing in a workspace runs every package's, not only the app's.
+ * package's. Installing in a workspace runs every package's, not only the app's. `folders`: only
+ * what an install in one of these runs.
  */
 async function installScriptsOf(
   project: ProjectInfo,
   fallback: PackageManagerFallback,
+  folders?: string[],
 ): Promise<Record<string, string>> {
   const { root } = project
   const found: Record<string, string> = {}
   const missed = new Set<string>()
-  const targets = (await installTargets(project, fallback)).map(({ dir, packageManager }) => ({
-    dir,
-    packageManager,
-  }))
+  const targets = (await installTargets(project, fallback))
+    .filter(({ dir }) => folders?.includes(dir) ?? true)
+    .map(({ dir, packageManager }) => ({ dir, packageManager }))
   // pnpm 10 installs all of the workspace above a folder, in it or not (12 doesn't).
   const above = targets.some((target) => target.dir && target.packageManager === 'pnpm')
   if (above && !targets.some((target) => !target.dir)) {
@@ -225,13 +226,18 @@ const EARLIER_SCRIPTS = [...EVERYWHERE, 'prepare']
  * (around the app's own, in a workspace's other packages) without a word, so the record can't say
  * whether they were there: they're taken as agreed to as they are now, once, rather than have
  * everyone asked about scripts that have run all along. From then on a change to one asks. What it
- * did look at, and the user hasn't agreed to, still does.
+ * did look at, and the user hasn't agreed to, still does. So does an install in a folder that only
+ * the start command goes into (`cd client && npm run dev`): it never did those. `saved` is null for
+ * a project trusted before Gui kept anything: what it runs now is taken as agreed to.
  */
 export async function broughtUpToDate(
   project: ProjectInfo,
   now: CurrentScripts,
-  saved: TrustedScripts,
+  saved: TrustedScripts | null,
+  fallback: PackageManagerFallback = 'npm',
 ): Promise<TrustedScripts> {
+  const ran = () => installScriptsOf(project, fallback, ['', project.appDir ?? ''])
+  if (!saved) return { ...agreedScripts(now, false, null), installs: await ran() }
   const hooks: Record<string, string> = {}
   for (const [app, start] of Object.entries(saved.starts)) {
     const [command = '', appDir = ''] = start.split('\n')
@@ -239,7 +245,7 @@ export async function broughtUpToDate(
   }
   // Null: Gui never installed here, so it didn't run them either.
   if (!saved.installs) return { ...saved, hooks }
-  const unseen = Object.entries(now.installs ?? {}).filter(([key]) => {
+  const unseen = Object.entries(await ran()).filter(([key]) => {
     const [folder, name] = keyParts(key)
     const looked = folder === '' || folder === project.appDir
     return !looked || !EARLIER_SCRIPTS.includes(name)

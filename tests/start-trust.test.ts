@@ -409,6 +409,34 @@ describe('a project trusted before Gui looked at every script', () => {
     const never = await broughtUpToDate(project, now, { ...earlier, installs: null })
     expect(never.installs).toBeNull()
   })
+
+  test('is asked about an install in a folder that Gui never installed in', async () => {
+    const root = scratch()
+    const devScript = 'cd client && npm run dev'
+    write(root, {
+      'package.json': {
+        scripts: { dev: devScript, postinstall: 'patch-package' },
+        dependencies: { express: '5' },
+        workspaces: ['packages/*'],
+      },
+      'packages/ui/package.json': { scripts: { postinstall: 'node ui.js' } },
+      'client/package.json': {
+        scripts: { dev: 'vite', postinstall: 'node setup.js' },
+        devDependencies: { vite: '8' },
+      },
+    })
+    const project = info(root, { devScript })
+    const now = await scriptsOf(project, true)
+    const kept = {
+      starts: { '.': `npm run dev\n\n${devScript}` },
+      installs: { postinstall: 'patch-package' },
+    }
+    for (const record of [kept, null]) {
+      const saved = await broughtUpToDate(project, now, record)
+      expect(startChanged(project, now, saved, false)).toBe(false)
+      expect(changedInstalls(saved.installs, now.installs)).toEqual(['client: postinstall'])
+    }
+  })
 })
 
 describe('keeping dependencies in sync', () => {

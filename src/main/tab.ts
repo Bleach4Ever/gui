@@ -2857,12 +2857,7 @@ export class ProjectTab implements ChatPanelOwner {
     const ask = (consent: ShownConsent, scripts: TrustedScripts) =>
       this.askOnCard(project, consent, scripts, agreed, JSON.stringify([now.start, now.hooks]))
     if (trusted) {
-      // Trusted before Gui kept what was agreed to: what it runs now is what was agreed.
-      if (!kept) {
-        await this.keepScripts(project.root, agreedScripts(now, true, null))
-        return this.agreed()
-      }
-      const saved = kept.hooks ? kept : await broughtUpToDate(project, now, kept)
+      const saved = kept?.hooks ? kept : await broughtUpToDate(project, now, kept, defaultPm)
       if (saved !== kept) await this.keepScripts(project.root, saved)
       // Only an app pick made on this checkout itself counts as consent to run its script.
       const picked = isOwnAppPick(getPrefs().apps, project.root, project.appDir)
