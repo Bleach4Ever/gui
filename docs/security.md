@@ -41,6 +41,10 @@ Nothing of a project runs until you agree on its card, which lists under **What 
 - The card doesn't list what the packages you depend on run as they install, what a package manager's own project settings run (`.pnpmfile.cjs`, Yarn plugins), or the other scripts and tasks a listed script starts.
 - A start command you set in Gui is yours: Gui doesn't ask about it again.
 
+## Canvases
+
+A canvas from someone else can have links in it. When its `frames` or `assets` folder is a link that leads out of the canvas, Gui adds, changes, and deletes nothing there and says so, and a page that is such a link is neither copied nor exported. A canvas folder that is itself behind a link works as usual.
+
 ## Terminals
 
 Terminals run your own login shell at the project root and start only when you open one. Nothing defined by the project runs on its own, though your shell's startup files run as they do in Terminal (so hooks like `direnv` react to the folder as usual). Only the window's own UI can send keystrokes to a terminal.

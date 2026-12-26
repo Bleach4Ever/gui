@@ -2038,8 +2038,14 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
-  async boardDelete(ids: string[]) {
-    await this.resources.board?.remove(ids)
+  async boardDelete(ids: readonly string[]) {
+    const board = this.resources.board
+    if (!board) return
+    try {
+      await board.remove([...ids])
+    } catch (error) {
+      this.frameAdditionError(board, 'Couldn’t delete the selection', error)
+    }
   }
 
   /** ⌘C on the board: the frames on the clipboard; ⌘X takes them off the board too. */
@@ -8037,7 +8043,9 @@ export class ProjectTab implements ChatPanelOwner {
         label: many ? `Delete ${ids.length} Frames` : 'Delete',
         accelerator: 'Backspace',
         registerAccelerator: false,
-        click: () => void board.remove(ids),
+        click: () => {
+          if (this.resources.board === board) void this.boardDelete(ids)
+        },
       },
       { type: 'separator' },
       {
@@ -8061,9 +8069,7 @@ export class ProjectTab implements ChatPanelOwner {
           ]
         : []),
       { type: 'separator' },
-      one('Copy HTML', async () =>
-        clipboard.writeText(await readFile(board.framePath(id), 'utf8')),
-      ),
+      one('Copy HTML', () => this.copyFrameHtml(id)),
       one('Copy as PNG', () => this.copyFrameImage(id)),
       {
         label: 'Export',
@@ -8108,7 +8114,9 @@ export class ProjectTab implements ChatPanelOwner {
       { label: 'Delete Section', click: () => void board.removeSection(id) },
       {
         label: `Delete Section and ${count > 1 ? `${count} Frames` : 'Frame'}`,
-        click: () => void board.remove(section.frames),
+        click: () => {
+          if (this.resources.board === board) void this.boardDelete(section.frames)
+        },
       },
     ]
     popupMenu(template, {
@@ -8149,7 +8157,7 @@ export class ProjectTab implements ChatPanelOwner {
     })
     if (canceled || !filePath) return
     try {
-      if (format === 'html') await writeFile(filePath, await readFile(board.framePath(id)))
+      if (format === 'html') await writeFile(filePath, await readFile(await board.ownPage(id)))
       else await writeFile(filePath, await exportBytes(board, id, format))
     } catch (error) {
       frameError(error)
@@ -8193,6 +8201,17 @@ export class ProjectTab implements ChatPanelOwner {
       frameError(error)
     } finally {
       if (!win.isDestroyed()) win.setProgressBar(-1)
+    }
+  }
+
+  /** A frame's page on the clipboard, as text. */
+  private async copyFrameHtml(id: string) {
+    const board = this.resources.board
+    if (!board?.has(id)) return
+    try {
+      clipboard.writeText(await readFile(await board.ownPage(id), 'utf8'))
+    } catch (error) {
+      frameError(error)
     }
   }
 

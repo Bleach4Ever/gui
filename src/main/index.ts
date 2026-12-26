@@ -752,7 +752,7 @@ async function promoteFrame(win: ProjectWindow, tab: ProjectTab, id: string) {
   try {
     const folder = await pickParent(win, `Create ${name} in…`, 'Create Here')
     if (!folder) return
-    const html = await readFile(board.framePath(id), 'utf8')
+    const html = await readFile(await board.ownPage(id), 'utf8')
     openSafely(win, await createProjectFromFrame(name, folder, html, join(board.root, 'assets')))
   } catch (error) {
     dialog.showErrorBox(
