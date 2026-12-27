@@ -26,7 +26,7 @@ import { type GuiSession, launchGui } from './helpers/session'
 //
 // The fixtures have no registry dependencies (see setup.spec.ts), so installs run offline.
 
-type Fixture = 'monorepo' | 'astro-like'
+type Fixture = 'monorepo' | 'astro-like' | 'svelte-like'
 
 interface Copy {
   base: string
@@ -152,6 +152,15 @@ function appSaved(userData: string, root: string, dir: string) {
     () => JSON.parse(readFileSync(join(userData, 'prefs.json'), 'utf8')).apps?.[root] === dir,
     `${dir} as the app in prefs.json`,
   )
+}
+
+/**
+ * The text edit the chat has for the agent: waiting while it needs setting up, or sent already,
+ * as it is when the agent's check hasn't finished yet.
+ */
+async function passedOn(session: GuiSession) {
+  const { meta, turns } = await session.chatSnapshot()
+  return turns[0] ?? meta.queue[0] ?? null
 }
 
 test('only a workspace app folder leads to its monorepo', async () => {
@@ -291,6 +300,42 @@ test("the root's own app is offered next to the workspace apps", async ({ open }
   const preview = await session.previewPage()
   await expect(preview.locator('h1')).toHaveText('Gui monorepo: root')
   await appSaved(userData, root, '.')
+})
+
+test('what Svelte and Preact drew names its file and line, as long as the file has it there', async ({
+  open,
+}) => {
+  const { session, root } = await open('svelte-like')
+  await waitForPreview(session)
+
+  const first = await session.pickElement('h1 + p')
+  const place = { file: 'src/App.svelte', agentEdits: true, line: 8, column: 3, approximate: false }
+  expect(first.source).toEqual(place)
+  expect(first.componentStack).toEqual(['App'])
+  const panel = await session.pickElement('#panel')
+  expect(panel.source).toEqual({ ...place, file: 'src/Panel.jsx', line: 3, column: 10 })
+
+  // The file moved on and the page didn't: the second one's place now has the first.
+  const app = join(root, 'src/App.svelte')
+  writeFileSync(app, readFileSync(app, 'utf8').replace('<main>\n', '<main>\n\n'))
+  const stale = await session.pickElement('p.twin:last-of-type')
+  expect(stale.source).toEqual({
+    file: 'src/App.svelte',
+    agentEdits: true,
+    line: 9,
+    approximate: true,
+  })
+
+  // Gui writes no text there itself: it goes to the agent.
+  const jsx = readFileSync(join(root, 'src/Panel.jsx'), 'utf8')
+  await session.editText('#panel')
+  const preview = await session.previewPage()
+  await preview.keyboard.type('Changed')
+  await preview.keyboard.press('Enter')
+  const edit = await waitFor(() => passedOn(session), 'the edit to go to the agent')
+  expect(edit.prompt).toBe('Change this text.')
+  expect(edit.textEdit).toEqual({ before: 'Drawn by Preact', after: 'Changed' })
+  expect(readFileSync(join(root, 'src/Panel.jsx'), 'utf8')).toBe(jsx)
 })
 
 test('Astro-style source attributes map a picked element to its file', async ({ open }) => {
