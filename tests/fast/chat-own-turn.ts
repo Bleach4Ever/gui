@@ -278,9 +278,9 @@ try {
   // A Claude Code newer than Gui's own may no longer say that it's idle, which looks as if it still
   // worked. Once the user has stopped it, its messages end with their answer, in any chat.
   const later = { version: '99.0.2', restless: true }
-  await scene({ claude: later }, async (chat) => {
+  await scene({ claude: { ...later, after: ['say:It runs.'] } }, async (chat) => {
     chat.controller.send('Start the server')
-    await until('it answered', () => times('answered') === 1)
+    await until('it answered', () => said(chat.turn()?.items) === 'It runs.')
     await stopInVain(chat)
     assert.deepEqual(statuses(chat), ['Start the server: cancelled'])
   })
@@ -316,6 +316,22 @@ try {
       await chat.over()
     })
   }
+
+  // Nor for one that hung before its answer: the next message still waits for what it goes on with.
+  const hung = { version: '99.0.4', restless: true, before: ['say:Let me', 'wait:never'] as Step[] }
+  await scene({ claude: hung }, async (chat) => {
+    chat.controller.send('Start the build')
+    await until('it began', () => said(chat.turn()?.items) === 'Let me')
+    await stopInVain(chat)
+    replan({ claude: { version: hung.version, after: ['say:It runs.', 'wait:go', 'say:Built.'] } })
+    chat.controller.send('And this')
+    await until('it answered', () => said(chat.turn()?.items) === 'It runs.')
+    await look()
+    assert.deepEqual(statuses(chat), ['Start the build: cancelled', 'And this: running'])
+    end('go')
+    await chat.over()
+    assert.equal(said(chat.turn()?.items), 'It runs.Built.')
+  })
 
   // Or says it in another word.
   await scene({ claude: { after: ['state:resting'], restless: true } }, async (chat) => {

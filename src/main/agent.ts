@@ -462,6 +462,8 @@ export class AgentSession {
   working = false
   /** Which Claude Code it is, once that has said so */
   private version = ''
+  /** It has answered a message here, and not because it was told to stop */
+  private answered = false
   /** Called each time `working` ends */
   private rested = new Set<() => void>()
   /** Ends the session as the process's exit does */
@@ -872,7 +874,7 @@ export class AgentSession {
   async prompt(blocks: acp.ContentBlock[]): Promise<acp.PromptResponse> {
     const { connection, sessionId } = this
     if (!connection || !sessionId) throw new Error('Agent is not running')
-    return this.untilExit(
+    const response = await this.untilExit(
       connection.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: blocks }),
     ).catch((error: unknown) => {
       // A login can expire mid-session (an OAuth refresh that fails): say so, with how to
@@ -884,6 +886,8 @@ export class AgentSession {
       if (known) throw known
       throw error instanceof acp.RequestError ? new Error(errorDetail(error)) : error
     })
+    if (response.stopReason !== 'cancelled') this.answered = true
+    return response
   }
 
   /**
@@ -1010,9 +1014,11 @@ export class AgentSession {
 
   /**
    * Told to stop, it still says it's working. A Claude Code newer than Gui's own may no longer say
-   * when it's idle: unless it has, it isn't waited for from here on.
+   * when it's idle: unless it has, it isn't waited for from here on. One that never got to an
+   * answer hangs, which tells nothing of its version.
    */
   stopIgnored() {
+    if (!this.answered) return
     if (!this.version || saysIdle.has(this.version) || !isNewer('claude', this.version)) return
     saysIdle.set(this.version, false)
   }
