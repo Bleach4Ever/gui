@@ -5100,10 +5100,10 @@ export class ProjectTab implements ChatPanelOwner {
     this.pendingFeedback = { ids, expiresAt: now + PENDING_FEEDBACK_TTL_MS }
   }
 
-  /** A composer message needs one live request. Webhooks alone cannot receive it. */
+  /** A composer message needs one live request (null: several). Webhooks alone cannot receive it. */
   private get feedbackRequest() {
-    if (this.state.remote || this.feedbackWaiters.size !== 1) return undefined
-    return this.feedbackWaiters.values().next().value?.id
+    if (this.state.remote) return undefined
+    return this.feedbackWaiters.size > 1 ? null : this.feedbackWaiters.values().next().value?.id
   }
 
   /**

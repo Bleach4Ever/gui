@@ -259,24 +259,35 @@ export function Composer({
     }
   }
 
-  // This route carries picks and a message only. Enter and the usual Send still go to Gui.
+  // A terminal waits for what's picked. Enter and the usual Send still go to Gui.
   const feedback =
-    meta.feedbackRequest &&
-    meta.selection.length &&
-    !followUp &&
-    !pending &&
-    !attachments.length &&
-    !recordings.length
-      ? serializeDraft(draft.doc)
-      : null
+    meta.feedbackRequest !== undefined && meta.selection.length ? serializeDraft(draft.doc) : null
+  /** What that route can't carry: it takes picks and a message only. */
+  const terminalCantTake =
+    attachments.length || pending || feedback?.order.image.length
+      ? 'pictures'
+      : recordings.length
+        ? 'recordings'
+        : feedback?.order.file.length
+          ? 'files'
+          : followUp
+            ? 'follow-ups'
+            : null
+  /** Why Send to terminal is off, in the words after its name */
+  const terminalOff =
+    meta.feedbackRequest === null
+      ? 'is off while several are waiting'
+      : terminalCantTake
+        ? `can’t take ${terminalCantTake}`
+        : feedback && feedback.text.length > MAX_FEEDBACK_MESSAGE
+          ? `takes up to ${MAX_FEEDBACK_MESSAGE} characters`
+          : null
   const sendToTerminal = async () => {
     if (!meta.feedbackRequest || sending.current) return
     sending.current = true
     try {
       const sent = await sendFeedback(meta.feedbackRequest, draft)
-      setNotice(
-        sent ? FEEDBACK_SENT : 'The request or picks changed. Check your draft and try again.',
-      )
+      setNotice(sent ? FEEDBACK_SENT : 'Couldn’t reach the terminal. Your message is still here.')
     } catch {
       setNotice('Couldn’t confirm delivery. Check your terminal before sending again.')
     } finally {
@@ -352,12 +363,10 @@ export function Composer({
           </Line>
         )}
         <QueuedMessages meta={meta} running={running} />
-        {feedback && !feedback.order.file.length && !feedback.order.image.length && (
+        {feedback && (
           <Line tone="info" icon={SquareTerminal}>
-            {feedback.text.length > MAX_FEEDBACK_MESSAGE ? (
-              <>
-                Shorten your message to {MAX_FEEDBACK_MESSAGE} characters to send to the terminal.
-              </>
+            {terminalOff ? (
+              `Send to terminal ${terminalOff}.`
             ) : (
               <>
                 <TextButton

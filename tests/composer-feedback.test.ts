@@ -26,11 +26,11 @@ function opening() {
       { id: 'a', selector: 'h1', note: 'Keep' },
       { id: 'b', selector: 'p' },
     ] as Picked[],
-    feedbackRequest: undefined as string | undefined,
+    feedbackRequest: undefined as string | null | undefined,
   }
   const chat = {
     meta,
-    setFeedbackRequest: (id?: string) => {
+    setFeedbackRequest: (id?: string | null) => {
       meta.feedbackRequest = id
     },
     setSelection: (picks: Picked[]) => {
@@ -65,7 +65,7 @@ test('a composer reply follows exactly one live request on its own tab and the s
   expect(await tab.sendFeedback(id, 'x'.repeat(MAX_FEEDBACK_MESSAGE + 1), ['a', 'b'])).toBe(false)
   const second = new AbortController()
   const duplicate = tab.waitForFeedback(second.signal, 5000)
-  expect(meta.feedbackRequest).toBeUndefined()
+  expect(meta.feedbackRequest).toBeNull()
   expect(await tab.sendFeedback(id, message, ['a', 'b'])).toBe(false)
   second.abort()
   expect((await duplicate).status).toBe('timeout')

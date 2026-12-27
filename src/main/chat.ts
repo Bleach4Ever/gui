@@ -775,7 +775,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     }
   }
 
-  setFeedbackRequest(feedbackRequest: string | undefined) {
+  setFeedbackRequest(feedbackRequest: string | null | undefined) {
     if (feedbackRequest !== this.meta.feedbackRequest) this.patchMeta({ feedbackRequest })
   }
 
