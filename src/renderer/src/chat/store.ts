@@ -381,6 +381,8 @@ export function setFollowUp(followUp: string | null) {
   useChat.setState({ followUp })
 }
 
+export const FEEDBACK_SENT = 'Sent to the terminal. Look for the reply there.'
+
 export function setNotice(notice: string | null) {
   useChat.setState({ notice })
 }

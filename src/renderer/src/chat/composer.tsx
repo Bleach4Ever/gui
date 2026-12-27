@@ -58,6 +58,7 @@ import {
   attachFiles,
   dismissProblems,
   draftHasWords,
+  FEEDBACK_SENT,
   noteSend,
   removeAttachments,
   removeRecordings,
@@ -70,8 +71,6 @@ import {
 } from './store'
 import { NOTE_INSET } from './turn-view'
 import { variationsKey } from './variations-keys'
-
-const NOTICE_MS = 5000
 
 const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files')
 
@@ -187,11 +186,6 @@ export function Composer({
   useEffect(() => {
     if (followUpId) input.current?.focus({ preventScroll: true })
   }, [followUpId])
-  useEffect(() => {
-    if (!notice) return
-    const timer = setTimeout(() => setNotice(null), NOTICE_MS)
-    return () => clearTimeout(timer)
-  }, [notice])
 
   // A narrated clip goes out with what was said, once it's transcribed (a second or two).
   const transcribing = recordings.some((clip) => clip.narration?.status === 'transcribing')
@@ -281,9 +275,7 @@ export function Composer({
     try {
       const sent = await sendFeedback(meta.feedbackRequest, draft)
       setNotice(
-        sent
-          ? 'Sent. Look for the reply in your terminal.'
-          : 'The request or picks changed. Check your draft and try again.',
+        sent ? FEEDBACK_SENT : 'The request or picks changed. Check your draft and try again.',
       )
     } catch {
       setNotice('Couldn’t confirm delivery. Check your terminal before sending again.')

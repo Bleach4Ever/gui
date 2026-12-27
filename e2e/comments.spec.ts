@@ -324,7 +324,9 @@ test('the composer sends picks to a waiting terminal only on an explicit click',
   expect(feedback.text).toContain(`Pick ID: ${pick.id}`)
   expect(feedback.text).toContain('Message from the user: [Selection 1] make it smaller')
   expect(feedback.text).toContain('Element: <h1>')
-  await expect(composer).toHaveText('')
+  await waitFor(async () => (await selection(session)).length === 0, 'the pick delivered')
+  const bubble = session.chat.getByRole('button', { name: 'Show chat' })
+  await expect(bubble).toHaveAccessibleDescription(/Sent to the terminal/)
   await expect(terminal).toHaveCount(0)
   expect(await turnCount(session)).toBe(turns)
 
