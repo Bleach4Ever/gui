@@ -114,6 +114,12 @@ export interface DevServerEvents {
   line: [line: string]
   /** A visible file in a static HTML project changed; the preview can reload. */
   staticChange: []
+  /**
+   * An address that's the app's if it turns out to serve a page, which takes it a while: the
+   * status says `running`, with the address, once that's known, or null comes once it isn't one.
+   * At most once a run.
+   */
+  likely: [url: string | null]
 }
 
 /**
@@ -174,6 +180,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   private task = false
   /** The app's address when it's set rather than read from the output */
   private fixedUrl: string | null = null
+  /** Gui's own look at the app's address got a page there, rather than an error or no answer yet */
+  gotPage = false
   /** Local addresses this run printed, in order: candidates for the app's address */
   private printed: string[] = []
   /** Those on a "Local" line: a dev server's own banner, not a link in what an app logs */
@@ -851,7 +859,10 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const live = () => this.looking(run)
     const candidates = new Map<number, AddressCandidate>()
     /** How and when each port was last asked what it serves, and whether that's still in flight */
-    const probes = new Map<number, { asks: string; at: number; busy: boolean }>()
+    const probes = new Map<
+      number,
+      { asks: string; at: number; busy: boolean; own: boolean; late: boolean }
+    >()
     /** The ports asked at the path they printed too, once each: `/` is an error page there. */
     const paths = new Map<number, { asks: string }>()
     const askPath = (port: number, host: string) => {
@@ -889,6 +900,26 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       }
       return host
     }
+    /** The look that says whether the address foretold is the app's */
+    let foretold: object | null = null
+    /**
+     * The first address printed that's still making its first answer (a page that reads a
+     * database first): a page there would be the app, so the preview may ask for it meanwhile
+     * (`likely`). Once a run, and only at a port of the server's own.
+     */
+    const foretell = async () => {
+      const [first] = [...candidates.values()]
+        .filter(({ port, kind, printed }) => {
+          const probe = probes.get(port)
+          return printed !== null && kind === null && probe?.late && probe.own
+        })
+        .sort((a, b) => (a.printed ?? 0) - (b.printed ?? 0))
+      if (!first || foretold) return
+      const probe = probes.get(first.port)
+      foretold = probe ?? null
+      const url = await this.pinnedUrl(first.url, first.port, this.proc?.pid)
+      if (live() && probe?.busy && probes.get(first.port) === probe) this.emit('likely', url)
+    }
     let noted = false
     while (live()) {
       const pid = this.proc?.pid
@@ -918,6 +949,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
 
       for (const port of candidates.keys()) {
         if (seen.has(port)) continue
+        // Its server restarts, and may yet finish what it was asked.
+        if (foretold && foretold === probes.get(port)) this.emit('likely', null)
         candidates.delete(port)
         probes.delete(port)
         paths.delete(port)
@@ -934,9 +967,15 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         candidates.set(port, { ...found, port, kind, since: known?.since ?? now })
         if (kind === 'error-page') askPath(port, found.host)
         if (kind === 'page' || (same && (last.busy || now - last.at < REPROBE_MS))) continue
-        const probe = { asks, at: now, busy: true }
+        const own = listeners?.some((l) => l.port === port) ?? false
+        if (foretold && foretold === last && !same) this.emit('likely', null)
+        const probe = { asks, at: now, busy: true, own, late: false }
         probes.set(port, probe)
-        void probePage(found.url, found.host).then((kind: PageKind) => {
+        const late = () => {
+          probe.late = true
+          void foretell()
+        }
+        void probePage(found.url, found.host, '/', late).then((kind: PageKind) => {
           // The port closed since, or another address is asked there now.
           if (probes.get(port) !== probe) return
           probe.at = Date.now()
@@ -947,15 +986,19 @@ export class DevServer extends EventEmitter<DevServerEvents> {
           if (current) current.kind = kind
           if (kind === 'page') this.wakeFind()
           if (kind === 'error-page') askPath(port, found.host)
+          if (foretold === probe && kind !== 'page' && kind !== 'slow') this.emit('likely', null)
         })
       }
 
       const chosen = pickAddress([...candidates.values()], Date.now(), this.printed.length > 0)
       if (chosen) {
         const url = await this.pinnedUrl(chosen.url, chosen.port, pid)
+        this.gotPage = chosen.kind === 'page'
         if (live()) this.update({ status: 'running', url })
         return
       }
+      // An address printed after its port was asked.
+      void foretell()
       if (!noted && this.printed[0] && candidates.size === 0 && elapsed > PROBE_TIMEOUT_MS) {
         noted = true
         this.update({ lastLine: `No response from ${this.printed[0]} yet. Check the logs.` })

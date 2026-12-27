@@ -128,6 +128,7 @@ import { openExternal } from './desktop-open'
 import { applyDevFlags } from './dev-flags'
 import { developerTools } from './developer-tools'
 import { deviceUnavailable, lookForDevices } from './device/registry'
+import { askAgain } from './early-page'
 import { diskOf, driveSilent, lookAtFolder, shared } from './folder-lookup'
 import { cloneGitHub } from './github'
 import { endHalfCopies, FolderStays, orStopped } from './half-copy'
@@ -2123,6 +2124,19 @@ function lockDownSessions() {
       callback({ requestHeaders })
     },
   )
+  // The app's page, held back while Gui finds out whether it's the app's (early-page.ts).
+  session
+    .fromPartition(PREVIEW_PARTITION)
+    .webRequest.onHeadersReceived(
+      { urls: ['http://*/*', 'https://*/*'], types: ['mainFrame'] },
+      ({ webContentsId, url, statusCode }, callback) => {
+        const show = () => callback({})
+        const again = () => callback(askAgain(url))
+        const answer = { show, again }
+        if (!allTabs().some((tab) => tab.pageAnswered(webContentsId, url, statusCode, answer)))
+          show()
+      },
+    )
   // A script a page asked for just as its server went away: the page won't draw without it.
   session
     .fromPartition(PREVIEW_PARTITION)

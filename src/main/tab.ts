@@ -161,6 +161,7 @@ import { ExpoViews } from './device/expo-views'
 import type { FramePort } from './device/frames'
 import { createDriver, deviceUnavailable } from './device/registry'
 import { type DeviceSession, type OpenApp, openPage, showDevice } from './device/session'
+import { type Answer, EarlyPage } from './early-page'
 import { defaultPackageManagerForPath } from './executables'
 import { ExternalOpens, USER_GESTURES } from './external-opens'
 import { FixWatch } from './fix-watch'
@@ -889,8 +890,8 @@ export class ProjectTab implements ChatPanelOwner {
   /** Why a script of the current page's own got no answer (a net error), if one didn't. */
   private scriptFailure: string | null = null
   /**
-   * The page on its way is from a run of the app's server that's over (`dropAppLoad`): its
-   * failing isn't news.
+   * The page on its way is from a run of the app's server that's over (`dropAppLoad`), or isn't
+   * the app's after all (`early`): its failing isn't news.
    */
   private loadDropped = false
   /**
@@ -908,6 +909,19 @@ export class ProjectTab implements ChatPanelOwner {
     setTimer: (run, ms) => {
       const timer = setTimeout(run, ms)
       return () => clearTimeout(timer)
+    },
+  })
+  /** The app's page, asked for while Gui still looks whether it's the app's (early-page.ts) */
+  private readonly early = new EarlyPage({
+    load: (url) => {
+      // did-fail-load says so, once it's the app's
+      this.preview.webContents.loadURL(url).catch(() => undefined)
+    },
+    stop: () => {
+      if (this.preview.webContents.isDestroyed()) return
+      // Its failing, if it was about to, isn't news.
+      this.loadDropped = true
+      this.preview.webContents.stop()
     },
   })
   /** The view that had the keyboard when the preview's page started loading (`keepKeyboard`). */
@@ -1304,6 +1318,15 @@ export class ProjectTab implements ChatPanelOwner {
     if (originOf(url) === originOf(wc.getURL())) this.scriptFailure = failure
   }
 
+  /**
+   * The page `webContentsId` asked for at `url` was answered: true when that's this tab's
+   * preview, which takes care of it (`EarlyPage.answered`).
+   */
+  pageAnswered(webContentsId: number | undefined, url: string, status: number, answer: Answer) {
+    if (this.disposed || this.preview.webContents.isDestroyed()) return false
+    return this.preview.webContents.id === webContentsId && this.early.answered(url, status, answer)
+  }
+
   /** The chat panel is the tab's own page; the chrome belongs to the window. */
   /** The pick overlay's own page (it carries the note popover). */
   ownsPicker(wc: WebContents) {
@@ -1650,6 +1673,13 @@ export class ProjectTab implements ChatPanelOwner {
       devServer.on('line', (line) => this.problems.addServerLine(line))
       devServer.on('change', (state) => this.onDevServer(state))
       devServer.on('staticChange', () => this.onStaticFilesChanged())
+      devServer.on('likely', (url) => {
+        if (!url) return this.early.drop()
+        // After a restart, another page of the app may reload itself, and take this one's place.
+        const last = this.preview.webContents.getURL()
+        const elsewhere = last !== url && originOf(last) === originOf(url)
+        if (!this.inExpoGo && !elsewhere) this.early.ask(url)
+      })
       devServer.repair = (otherSystem) => this.packagesToRepair(devServer, otherSystem)
       this.resources.devServer = devServer
       this.apps = apps
@@ -3195,6 +3225,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.clearFeedbackWaiters()
     this.stopWatchingForApp()
     this.appWait.stop()
+    this.early.drop()
     this.stuckPage?.over()
     // Its process is going already: nothing of this project's loads after it.
     if (this.stopping?.again) this.stopping.again = () => undefined
@@ -3547,6 +3578,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.watchForFix(state)
     this.sendPhoneUrl(state)
     if (state.status !== 'running') this.dropAppLoad()
+    if (state.status !== 'running' && state.status !== 'starting') this.early.drop()
     if (this.mending) {
       const starting = state.status === 'starting'
       const trying = starting ? !state.slow : this.mending === 'asked' && state.status !== 'running'
@@ -3652,6 +3684,17 @@ export class ProjectTab implements ChatPanelOwner {
     const history = this.preview.webContents.navigationHistory
     if (!history.canGoToOffset(offset)) return false
     return history.getEntryAtIndex(history.getActiveIndex() + offset)?.url !== 'about:blank'
+  }
+
+  /** Takes `url`, if it's the page before the one on screen, out of the history: nobody saw it. */
+  private forgetBefore(url: string) {
+    const history = this.preview.webContents.navigationHistory
+    const index = history.getActiveIndex()
+    const now = history.getEntryAtIndex(index)?.url
+    if (url === now || history.getEntryAtIndex(index - 1)?.url !== url) return
+    history.removeEntryAtIndex(index - 1)
+    // Behind it may be this page again, from before a restart, which would have been replaced.
+    if (history.getEntryAtIndex(index - 2)?.url === now) history.removeEntryAtIndex(index - 2)
   }
 
   reload() {
@@ -4142,8 +4185,11 @@ export class ProjectTab implements ChatPanelOwner {
     this.patchPreview({ url, error: null })
     let loading: Promise<void> | undefined
     this.ask(() => {
+      const early = this.early.take(url, this.resources.devServer?.gotPage ?? false)
+      // On its way since before anyone was told.
+      if (early) this.patchPreview({ loading: true })
       // did-fail-load reports the error state
-      loading = this.preview.webContents.loadURL(url).catch(() => undefined)
+      loading = early ?? this.preview.webContents.loadURL(url).catch(() => undefined)
     })
     // Stuck behind a page that hung, that one ends with its process, and the page loads again.
     for (let last: typeof loading; last !== loading; ) {
@@ -4234,10 +4280,12 @@ export class ProjectTab implements ChatPanelOwner {
     })
     wc.on('did-start-loading', () => {
       // Gui's own look behind the message that the app couldn't load (app-wait.ts) isn't shown.
-      if (activeWc() && !this.appWait.loadingBehind) this.patchPreview({ loading: true })
+      if (activeWc() && !this.appWait.loadingBehind && !this.early.unsure)
+        this.patchPreview({ loading: true })
     })
     wc.on('did-stop-loading', () => {
       if (!activeWc()) return
+      this.early.stopped()
       this.keepKeyboard()
       this.keyboardBeforeLoad = null
       // Waiting for the app before saying it couldn't load, the page is still on its way.
@@ -4250,6 +4298,7 @@ export class ProjectTab implements ChatPanelOwner {
     // navigations, such as HMR's and the router's, keep the page they're on.)
     wc.on('did-start-navigation', (event) => {
       if (!activeWc() || !event.isMainFrame || event.isSameDocument) return
+      this.early.started(event.url)
       this.loadFailed = false
       this.loadDropped = false
       // Somewhere else (Back, a link): the page the preview waited for isn't wanted any more.
@@ -4284,7 +4333,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (!activeWc()) return
       this.keepKeyboard()
       const url = wc.getURL()
-      if (this.loadFailed || url === 'about:blank') return
+      if (this.loadFailed || this.early.unsure || url === 'about:blank') return
       // The app's server went away between the page and its scripts: still on its way, then.
       const cut = this.waitsForApp(url) ? this.scriptFailure : null
       if (cut && this.appWait.cutShort(url, cut)) {
@@ -4298,6 +4347,8 @@ export class ProjectTab implements ChatPanelOwner {
     wc.on('did-navigate', (_event, url) => {
       if (!activeWc()) return
       this.committedUrl = url
+      const stray = this.early.came()
+      if (stray) this.forgetBefore(stray)
       this.scriptFailure = null
       this.stuckPage?.over()
       // A page committed: the process Gui was ending, if it was, is a new one by now.
@@ -4320,8 +4371,10 @@ export class ProjectTab implements ChatPanelOwner {
       if (!activeWc() || !isMainFrame || code === -3 || url === this.reloadingFrame) return
       this.stuckPage?.over()
       this.loadFailed = true
-      // Its server was stopped, or started over, meanwhile: the canvas says so.
-      if (this.loadDropped) return
+      this.early.failed(url)
+      // Its server was stopped, or started over, meanwhile, or isn't up yet: the canvas says so,
+      // in place of the last run's page, which is gone.
+      if (this.loadDropped || this.early.unsure) return this.patchPreview({ visible: false })
       // Nothing answered at the app's own address while its server runs: it's restarting, most
       // likely, so the preview waits for it (app-wait.ts) and the page stays on its way.
       if (nothingAnswered(description) && this.waitsForApp(url)) {
