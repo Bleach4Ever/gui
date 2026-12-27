@@ -847,7 +847,7 @@ function applyTurn(turn: Turn) {
       )
       return
     }
-    const message = turn.status === 'running' ? takeSent(turn.prompt) : null
+    const message = turn.status === 'running' && turn.prompt ? takeSent(turn.prompt) : null
     if (message) {
       transition(
         () => {

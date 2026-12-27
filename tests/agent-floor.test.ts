@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { agentBinaries } from '../scripts/agent-binaries'
-import { compatible, mismatch, missingMessage } from '../src/main/agent-binaries'
+import { compatible, meetsVersion, mismatch, missingMessage } from '../src/main/agent-binaries'
 
 // Gui runs the user's own Claude Code or Codex when it is at or above a floor set by hand in
 // scripts/agent-binaries.ts (not the exact version Gui pins), and offers its own copy otherwise.
@@ -15,6 +15,11 @@ test('the floors are the hand-set ones, below the pinned CLIs', () => {
   expect(codex.minCliVersion).toBe('0.164.0')
   expect(claude.cliVersion).not.toBe(claude.minCliVersion)
   expect(codex.cliVersion).not.toBe(codex.minCliVersion)
+})
+
+test('every Claude Code Gui runs says it is idle while a command it left still runs', () => {
+  // 2.1.142 doesn't, 2.1.183 does; a message that leaves a dev server running waits for it.
+  expect(meetsVersion(claude.minCliVersion, '2.1.183')).toBe(true)
 })
 
 test('Claude Code below, at and above its floor', () => {

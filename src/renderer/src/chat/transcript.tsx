@@ -155,9 +155,10 @@ function LongChatHint() {
  * in them grows (a permission card, an image loading), and as the composer's stack (queue,
  * problems, the picked element) grows or shrinks under it. A new turn is the user's own
  * message, so it always comes into view and the transcript follows from there, wherever they
- * had scrolled to. So does a new permission question: the agent can't go on until it's
- * answered, so its buttons come into view. Only the user's own scrolling lets go of the end;
- * a scroll the layout caused (a row not measured yet, the panel resizing) never does.
+ * had scrolled to; one the agent began by itself leaves them where they're reading. A new
+ * permission question comes into view too: the agent can't go on until it's answered. Only the
+ * user's own scrolling lets go of the end; a scroll the layout caused (a row not measured yet,
+ * the panel resizing) never does.
  */
 const TRANSCRIPT_INSET = 16
 
@@ -283,7 +284,10 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
     readViewport()
   }, [glide, readViewport])
   useLayoutEffect(() => {
-    if (newest !== undefined) pin()
+    if (newest === undefined) return
+    const turn = useChat.getState().turnsById[newest]
+    const own = turn?.status === 'running' && !turn.prompt
+    if (stick.current || !own) pin()
   }, [newest, pin])
   useLayoutEffect(() => {
     if (waiting !== null) pin()

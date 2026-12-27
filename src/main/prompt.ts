@@ -347,10 +347,10 @@ const MAX_FOLLOW_UP_REPLY = 1500
  * agent said and changed, and how it looked after. Other turns may have run since.
  */
 export function describeFollowUp(turn: Turn, images: boolean): ContentBlock[] {
-  const lines = [
-    `The user's message follows up on an earlier change in this chat (message ${turn.index + 1}). They asked:`,
-    quote(turn.prompt),
-  ]
+  const about = `The user's message follows up on an earlier change in this chat (message ${turn.index + 1}).`
+  const lines = turn.prompt
+    ? [`${about} They asked:`, quote(turn.prompt)]
+    : [`${about} You began it by yourself, with no message from them.`]
   // Messages they sent into that reply while it was under way (steering) are part of what they asked.
   const steered = steeredPrompts(turn)
   if (steered.length) {

@@ -1428,7 +1428,7 @@ export interface FollowUp {
   turnId: string
   /** The turn's number in the chat, from 1 */
   number: number
-  /** What the user asked in it */
+  /** What the user asked in it, or how a reply the agent began by itself starts (`turnName`) */
   prompt: string
 }
 
@@ -1780,6 +1780,7 @@ export interface SheetStillsAnswer {
 export interface Turn {
   id: string
   index: number
+  /** What the user asked; empty for a reply the agent began by itself, which no message asked for */
   prompt: string
   /** What the user picked for it, in the order they picked it */
   context: Picked[]

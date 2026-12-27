@@ -17,6 +17,7 @@ import {
 import {
   AgentMissingError,
   cliVersion,
+  isNewer,
   meetsVersion,
   pinnedAgent,
   readCliVersion,
@@ -213,6 +214,8 @@ export interface AgentHandlers {
   onUpdate(update: acp.SessionNotification['update'], from: string | null): void
   onPermission(request: PermissionRequest, resolve: PermissionResolver, from: string | null): void
   onExit(error: DetailedError): void
+  /** The agent asks its model: it works on something, also between messages (`AgentSession.working`) */
+  onAsking?(): void
 }
 
 export interface AgentInfo {
@@ -378,6 +381,10 @@ const STEER_METHOD = '_session/steering'
  */
 const AUTH_STATUS_METHOD = '_auth/status_update'
 
+/** claude-agent-acp's extension passing on the messages of Claude Code's own that Gui asks for. */
+const CLAUDE_MESSAGE_METHOD = '_claude/sdkMessage'
+const SESSION_GONE = acp.RequestError.resourceNotFound().code
+
 function reportsAuthStatus(capabilities: acp.AgentCapabilities | null | undefined) {
   const meta = capabilities?._meta
   return isRecord(meta) && isRecord(meta.authStatus)
@@ -388,6 +395,20 @@ function signedInFrom(params: unknown): boolean | null {
   const status = isRecord(params) ? params.authStatus : null
   const kind = isRecord(status) ? status.kind : null
   return typeof kind === 'string' ? kind !== 'none' : null
+}
+
+/** A message of Claude Code's own (session-meta.ts), or null when it has none. */
+function claudeMessage(params: unknown) {
+  return isRecord(params) && isRecord(params.message) ? params.message : null
+}
+
+/** By version of Claude Code, whether it says when it's idle, once Gui knows (`stopIgnored`). */
+const saysIdle = new Map<string, boolean>()
+
+/** What claude-agent-acp answers once Claude Code is gone; it stays there itself, and says nothing. */
+function isSessionGone(error: unknown) {
+  if (!(error instanceof acp.RequestError)) return false
+  return error.code === SESSION_GONE || error.message.includes('session has ended')
 }
 
 function advertisesSteering(meta: Record<string, unknown> | null | undefined) {
@@ -433,6 +454,20 @@ export class AgentSession {
   /** Settles at the agent's first report */
   private firstAuthReport: Promise<void>
   private authReported: () => void = () => undefined
+  /**
+   * Whether the agent is working, as it last said. Only Claude Code says (session-meta.ts): it
+   * also works between the user's messages, and can go on after it has answered one. False for
+   * any other.
+   */
+  working = false
+  /** Which Claude Code it is, once that has said so */
+  private version = ''
+  /** Called each time `working` ends */
+  private rested = new Set<() => void>()
+  /** Ends the session as the process's exit does */
+  private quit: (error: DetailedError) => void = () => undefined
+  /** `quitIfGone` is waiting for its answer */
+  private checking = false
 
   constructor(
     readonly agentId: AgentId,
@@ -480,12 +515,13 @@ export class AgentSession {
       this.stderr = (this.stderr + chunk).slice(-4000)
     })
     this.exited = new Promise<never>((_resolve, reject) => {
-      child.once('exit', (code, signal) => reject(this.exitError(code, signal)))
+      this.quit = (error) => {
+        reject(error)
+        if (!this.disposed) this.handlers.onExit(error)
+      }
     })
     this.exited.catch(() => undefined)
-    child.once('exit', (code, signal) => {
-      if (!this.disposed) this.handlers.onExit(this.exitError(code, signal))
-    })
+    child.once('exit', (code, signal) => this.quit(this.exitError(code, signal)))
     await new Promise<void>((resolve, reject) => {
       child.once('spawn', resolve)
       child.once('error', reject)
@@ -499,6 +535,11 @@ export class AgentSession {
 
     const app = acp
       .client({ name: 'gui' })
+      // First of all, as messages that arrive together pass these handlers side by side: what came
+      // right after `running` mustn't get ahead of it.
+      .onNotification(CLAUDE_MESSAGE_METHOD, claudeMessage, ({ params: message }) => {
+        if (message && this.sessionId !== null) this.hearClaude(message)
+      })
       .onNotification(acp.methods.client.session.update, (ctx) => {
         const { update } = ctx.params
         // Agents send their commands just after answering session/new or session/load,
@@ -947,6 +988,63 @@ export class AgentSession {
       content[question.id] = choice.value
     }
     return { action: 'accept', content }
+  }
+
+  private hearClaude({ subtype, state, status, claude_code_version }: Record<string, unknown>) {
+    if (subtype === 'init') this.version = String(claude_code_version)
+    if (subtype === 'session_state_changed') {
+      // Only what's known to be work counts, so another word for idle holds nothing up.
+      const working = state === 'running' || state === 'requires_action'
+      if (!working) saysIdle.set(this.version, true)
+      this.setWorking(working)
+    }
+    if (saysIdle.get(this.version) === false) this.setWorking(false)
+    if (status === 'requesting' && this.working && !this.disposed) this.handlers.onAsking?.()
+  }
+
+  private setWorking(working: boolean) {
+    if (working === this.working) return
+    this.working = working
+    if (!working) for (const rest of [...this.rested]) rest()
+  }
+
+  /**
+   * Told to stop, it still says it's working. A Claude Code newer than Gui's own may no longer say
+   * when it's idle: unless it has, it isn't waited for from here on.
+   */
+  stopIgnored() {
+    if (!this.version || saysIdle.has(this.version) || !isNewer('claude', this.version)) return
+    saysIdle.set(this.version, false)
+  }
+
+  /**
+   * Claude Code can end, in a crash say, while its adapter lives on and tells only a message still
+   * waiting for its answer. Asked for a setting that doesn't exist, the adapter refuses that at once
+   * and by itself while Claude is there, and otherwise says that the session is gone.
+   */
+  async quitIfGone() {
+    const { connection, sessionId } = this
+    if (!connection || !sessionId || this.checking) return
+    this.checking = true
+    try {
+      const nothing = { sessionId, configId: 'gui-is-it-there', value: '' }
+      await connection.agent.request(acp.methods.agent.session.setConfigOption, nothing)
+    } catch (error) {
+      if (isSessionGone(error)) this.quit(this.exitError())
+    } finally {
+      this.checking = false
+    }
+  }
+
+  /** Resolves once the agent isn't `working`; rejects when it quits first. */
+  async atRest() {
+    if (!this.working) return
+    let rest = () => {}
+    const resting = new Promise<void>((resolve) => {
+      rest = resolve
+    })
+    this.rested.add(rest)
+    await this.untilExit(resting).finally(() => this.rested.delete(rest))
   }
 
   /** `promise`, or why the agent quit when it does before that settles. */

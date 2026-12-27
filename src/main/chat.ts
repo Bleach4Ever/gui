@@ -22,7 +22,7 @@ import { type ChatTurnUpdate, TurnPublisher } from '../shared/chat-transport'
 import { invokedCommand, parseCommands, sendsContext, takesContext } from '../shared/commands'
 import { editDiffs } from '../shared/edit-diff'
 import { pickRef, wordlessPrompt } from '../shared/image-refs'
-import { replyText } from '../shared/reply-text'
+import { replyText, turnName } from '../shared/reply-text'
 import { type SketchStroke, sameSketch } from '../shared/sketch'
 import {
   type AgentCommand,
@@ -234,6 +234,10 @@ interface TurnRecord {
   atWork: Set<string>
   /** Called once `atWork` is empty; `lost`: the agent can't see the last of them any more */
   allDone?: (lost: boolean) => void
+  /** The agent that began this one by itself, with no message (`startOwnTurn`) */
+  own?: AgentSession
+  /** The agent's message its latest words belong to, as it names it */
+  saying?: string
 }
 
 /** A message as the queue holds it: what it shows (`item`) and what it takes (`payload`). */
@@ -282,6 +286,10 @@ const PERSIST_RUNNING_MS = 1500
 const RESET_SETTLE_MS = 5000
 /** How long Stop waits for the agent to end the turn before stopping the agent itself. */
 const CANCEL_SETTLE_MS = 10_000
+/** How often it asks again meanwhile, while the agent says it's still working. */
+const CANCEL_AGAIN_MS = 500
+/** How often a turn looks whether an agent that has answered and still works is there (`atRest`). */
+const ALIVE_MS = 5000
 /**
  * How long the command menu waits, once an agent started early for it, for the commands
  * to arrive: agents report them just after the session starts, not with it.
@@ -310,9 +318,17 @@ const messagePrompt = (
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+/** Whether `ready` has resolved already. */
+const isOpen = (ready: Promise<void>) =>
+  Promise.race([ready.then(() => true), sleep(0).then(() => false)])
+
 const isFinished = (status: ToolStatus) => status === 'completed' || status === 'failed'
 
 const isWorking = (item: SubagentItem) => item.status === 'running' || item.status === 'waiting'
+
+/** A step that may change files, unlike reading or searching them. */
+const mayWrite = (item: TurnItem) =>
+  item.kind === 'tool' && !['read', 'search', 'fetch', 'think'].includes(item.toolKind)
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string) {
   let timer: NodeJS.Timeout | undefined
@@ -1089,31 +1105,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
    */
   async writeTextEdit(edit: TextEdit, file: string, write: () => Promise<boolean>) {
     if (this.lock || this.disposed) return false
-    const record: TurnRecord = {
-      turn: {
-        id: randomUUID(),
-        index: this.records.length,
-        prompt: TEXT_EDITED_PROMPT,
-        context: [],
-        items: [],
-        status: 'running',
-        error: null,
-        startedAt: Date.now(),
-        endedAt: null,
-        changes: null,
-        textEdit: edit,
-        editedFile: this.displayPath(file),
-        reverted: false,
-      },
-      command: null,
-      fix: null,
-      before: null,
-      after: null,
-      cancelRequested: false,
-      settled: Promise.resolve(),
-      steered: [],
-      atWork: new Set(),
-    }
+    const record = this.unsentTurn(TEXT_EDITED_PROMPT)
+    record.turn.textEdit = edit
+    record.turn.editedFile = this.displayPath(file)
     this.lock = record
     const epoch = this.epoch
     const slot = this.checkpoints.turnSlot()
@@ -1144,7 +1138,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       return true
     } finally {
       slot.release()
-      if (this.lock === record) this.lock = null
+      this.unlock(record)
       if (this.live(epoch)) this.drainQueue()
     }
   }
@@ -1192,7 +1186,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   private followUpFor(turnId: string | null): FollowUp | null {
     const turn = turnId ? this.records.find((record) => record.turn.id === turnId)?.turn : null
-    return turn ? { turnId: turn.id, number: turn.index + 1, prompt: turn.prompt } : null
+    return turn ? { turnId: turn.id, number: turn.index + 1, prompt: turnName(turn) } : null
   }
 
   /**
@@ -1525,18 +1519,24 @@ export class ChatController extends EventEmitter<ChatEvents> {
   }
 
   /**
-   * A cancel is only a request. An agent that ignores it (hung, deadlocked) would hold the
-   * turn, and everything queued after it, forever: stop it, and resume its session next time.
+   * A cancel is only a request, and only for what the agent is doing now. One that ignores it
+   * (hung, deadlocked) would hold the turn, and everything queued after it, forever: stop it, and
+   * resume its session next time.
    */
   private async stopIfCancelIgnored(agent: AgentSession, record: TurnRecord) {
-    const settled = await Promise.race([
-      record.settled.then(
-        () => true,
-        () => true,
-      ),
-      sleep(CANCEL_SETTLE_MS).then(() => false),
-    ])
-    if (settled || this.disposed || this.agent !== agent || this.active !== record) return
+    for (let waited = 0; waited < CANCEL_SETTLE_MS; waited += CANCEL_AGAIN_MS) {
+      const settled = await Promise.race([
+        record.settled.then(
+          () => true,
+          () => true,
+        ),
+        sleep(CANCEL_AGAIN_MS).then(() => false),
+      ])
+      if (settled || this.disposed || this.agent !== agent || this.active !== record) return
+      // Told to stop, Claude goes straight on with a command that had ended by then.
+      if (agent.working) void agent.cancel().catch(() => undefined)
+    }
+    agent.stopIgnored()
     this.stopAgent()
     this.resumeSessionId = this.sessionId
   }
@@ -1571,6 +1571,11 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private requireRest() {
     if (this.lock) throw new Error('Wait for the agent to finish first.')
     if (this.checkpoints.pulling) throw new Error('Wait for the new commits to come in first.')
+  }
+
+  /** An undo, a redo or a text edit is over: a turn the agent began by itself meanwhile takes over. */
+  private unlock(holder: object) {
+    if (this.lock === holder) this.lock = this.active
   }
 
   async restoreTurn(turnId: string) {
@@ -1642,7 +1647,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       // The layout the turns left (their last checkpoint), back to how it was before them.
       await this.restoreLayout(baseline?.sha ?? latest, before)
     } finally {
-      if (this.lock === token) this.lock = null
+      this.unlock(token)
       // Messages sent while it ran waited for the files to settle.
       this.drainQueue()
     }
@@ -1736,7 +1741,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       this.patchMeta({ redoTurnIds: [] })
       this.schedulePersist()
     } finally {
-      if (this.lock === token) this.lock = null
+      this.unlock(token)
       this.drainQueue()
     }
   }
@@ -1882,6 +1887,50 @@ export class ChatController extends EventEmitter<ChatEvents> {
     return true
   }
 
+  /** A turn with no message of the user's to send: a text edit's, or one the agent began itself. */
+  private unsentTurn(prompt: string): TurnRecord {
+    return {
+      turn: {
+        id: randomUUID(),
+        index: this.records.length,
+        prompt,
+        context: [],
+        items: [],
+        status: 'running',
+        error: null,
+        startedAt: Date.now(),
+        endedAt: null,
+        changes: null,
+        reverted: false,
+      },
+      command: null,
+      fix: null,
+      before: null,
+      after: null,
+      cancelRequested: false,
+      settled: Promise.resolve(),
+      steered: [],
+      atWork: new Set(),
+    }
+  }
+
+  /**
+   * Claude goes on by itself when a command it left running ends, or something it watches has
+   * news. While a turn is under way that's part of it; between turns, it's a reply with no
+   * message above it, like any other from there: Stop, its questions, Undo, the queue.
+   */
+  private startOwnTurn(agent: AgentSession) {
+    const record = this.unsentTurn('')
+    record.own = agent
+    this.records.push(record)
+    this.setActive(record)
+    // An undo, a redo or a text edit under way keeps the lock until it's over (`unlock`).
+    this.lock ??= record
+    this.patchMeta({ status: 'working' })
+    this.flushTurn(record)
+    record.settled = this.runTurn(record, [], null, [], [], this.epoch)
+  }
+
   /** Holds a message until the current operation is over; it takes the picked element along. */
   private enqueue(
     text: string,
@@ -2010,8 +2059,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
     let failure: unknown = null
     /** Gui sent the prompt, for where it failed (analytics-queue.ts `turnStage`) */
     let prompted = false
+    let running: AgentSession | null = record.own ?? null
     try {
-      if (!(await this.confirmTrust())) {
+      if (!(record.own ? await isTrusted(this.root) : await this.confirmTrust())) {
         status = 'cancelled'
         pause = 'untrusted'
         if (live()) this.notTrusted(record)
@@ -2021,9 +2071,20 @@ export class ChatController extends EventEmitter<ChatEvents> {
         status = 'cancelled'
         return
       }
+      if (record.own) {
+        slot = this.checkpoints.turnSlot()
+        // At work already, it can't wait its turn on the folder as a message does.
+        if (this.lock === record && (await isOpen(slot.ready))) {
+          record.before = await this.versionBefore(record)
+        } else this.noVersion(record)
+        await this.atRest(record.own)
+        if (stopped()) status = 'cancelled'
+        return
+      }
       // Unless typing did already. The turn's own checkpoint is still taken once the agent is up.
       void this.checkpoints.storeEarly()
       const { agent, info } = await this.ensureAgent(record)
+      running = agent
       if (stopped()) {
         status = 'cancelled'
         return
@@ -2066,7 +2127,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
           this.syncKeepAwake()
         }
       }
-      record.before = await this.trySnapshot(record, `before message ${record.turn.index + 1}`)
+      record.before = await this.versionBefore(record)
       if (stopped()) {
         status = 'cancelled'
         return
@@ -2193,8 +2254,10 @@ export class ChatController extends EventEmitter<ChatEvents> {
               : 'The agent hit its output limit.',
         })
       }
-      if (status === 'done' && record.atWork.size > 0) {
-        await this.subagentsDone(record, agent)
+      if ((status === 'done' && record.atWork.size > 0) || agent.working) {
+        if (status === 'done') await this.subagentsDone(record, agent)
+        // Claude also goes straight on after its answer, with a command that had ended by then.
+        await this.atRest(agent)
         if (stopped()) status = 'cancelled'
       }
     } catch (error) {
@@ -2214,30 +2277,41 @@ export class ChatController extends EventEmitter<ChatEvents> {
       }
     } finally {
       this.resolvePendingPermissions(record)
-      // After dispose the final save already holds this turn as interrupted.
-      if (record.before && !this.disposed) {
-        record.after = await this.trySnapshot(record, `after message ${record.turn.index + 1}`)
-        if (record.after && !this.disposed) {
-          record.turn.changes = await this.turnChanges(record.before, record.after)
-        }
+      await this.recordAfter(record)
+      // It began again by itself meanwhile: what it does is part of this turn too.
+      while (status !== 'error' && running?.working && this.agent === running) {
+        await this.atRest(running).catch(() => undefined)
+        if (stopped()) status = 'cancelled'
+        this.resolvePendingPermissions(record)
+        await this.recordAfter(record)
       }
       slot?.release()
       this.settleSubagents(record, status)
       // Only now is the turn over; reporting it earlier would let a send race the snapshot.
       record.turn.status = status
       record.turn.endedAt = Date.now()
-      trackTurn(this.meta.agentId, status, {
-        provider: this.meta.models?.provider?.value,
-        error: failure,
-        stage: status === 'error' ? turnStage({ prompted, items: record.turn.items }) : undefined,
-        picked: selection.length > 0,
-        // As the chat shows them: a call it recognised as one of Gui's tools (chat-tools.ts).
-        tools: record.turn.items.some(
-          (item) => item.kind === 'tool' && item.toolKind === 'preview',
-        ),
-        autoApprove: this.meta.autoApprove,
-        ownPermissions: this.meta.ownPermissions,
-      })
+      // Usage data counts the user's messages.
+      if (!record.own) {
+        trackTurn(this.meta.agentId, status, {
+          provider: this.meta.models?.provider?.value,
+          error: failure,
+          stage: status === 'error' ? turnStage({ prompted, items: record.turn.items }) : undefined,
+          picked: selection.length > 0,
+          // As the chat shows them: a call it recognised as one of Gui's tools (chat-tools.ts).
+          tools: record.turn.items.some(
+            (item) => item.kind === 'tool' && item.toolKind === 'preview',
+          ),
+          autoApprove: this.meta.autoApprove,
+          ownPermissions: this.meta.ownPermissions,
+        })
+      } else if (live()) {
+        // Its new work makes the previous undo unrecoverable by redo; with none, Redo stays.
+        const { changes, items } = record.turn
+        if (changes ? changes.length > 0 : items.some(mayWrite)) {
+          this.redoPoint = null
+          this.patchMeta({ redoTurnIds: [] })
+        }
+      }
       if (this.active === record) this.setActive(null)
       if (this.lock === record) this.lock = null
       // One the user hasn't trusted the folder for goes again as it was, once they have.
@@ -2261,6 +2335,27 @@ export class ChatController extends EventEmitter<ChatEvents> {
         if (!this.active && !this.steering.size) this.emit('threadIdle', record.turn)
       }
     }
+  }
+
+  /** The files as a turn leaves them, and so what it changed. */
+  private async recordAfter(record: TurnRecord) {
+    // After dispose the final save already holds this turn as interrupted.
+    if (!record.before || this.disposed) return
+    record.after = await this.trySnapshot(record, `after message ${record.turn.index + 1}`)
+    if (this.disposed) return
+    record.turn.changes = record.after ? await this.turnChanges(record.before, record.after) : null
+  }
+
+  /**
+   * The files as a turn begins, with what the user changed since the last one. The agent may have
+   * begun by itself just before (`startOwnTurn`): a version that may hold some of what it did is
+   * none to go back to.
+   */
+  private async versionBefore(record: TurnRecord) {
+    const before = await this.trySnapshot(record, `before message ${record.turn.index + 1}`)
+    if (!before || !record.turn.items.some(mayWrite)) return before
+    this.noVersion(record)
+    return null
   }
 
   /**
@@ -2486,6 +2581,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
         else resolve(null)
       },
       onExit: (error) => this.onAgentExit(agent, error),
+      onAsking: () => {
+        if (this.agent === agent && this.live(epoch) && !this.active) this.startOwnTurn(agent)
+      },
     })
     this.agent = agent
     this.toolReach.starting()
@@ -2815,6 +2913,14 @@ export class ChatController extends EventEmitter<ChatEvents> {
       case 'agent_thought_chunk': {
         if (update.content.type !== 'text') return false
         const kind = update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thought'
+        if (kind === 'text' && owner === null) {
+          // Going on after its answer, Claude starts another message, not more of the last one.
+          // Agents that don't say when they work may name each piece a message of its own.
+          const { saying } = record
+          record.saying = update.messageId ?? undefined
+          if (saying && record.saying && saying !== record.saying && this.agent?.working)
+            items.push({ kind: 'text', id: randomUUID(), text: '' })
+        }
         // Words and thinking streamed together each stay one item, and the steps of subagents
         // running alongside don't split them.
         appendChunk(items, kind, update.content.text, owner)
@@ -2981,6 +3087,16 @@ export class ChatController extends EventEmitter<ChatEvents> {
         record.allDone = (lost) => (lost ? reject(agent.exitError()) : resolve())
       }),
     )
+  }
+
+  /**
+   * Resolves once the agent rests (`AgentSession.working`), however long that takes; rejects when it
+   * quits first. That Claude Code is gone while its adapter lives on is quitting too, and has to be
+   * looked for.
+   */
+  private async atRest(agent: AgentSession) {
+    const watch = setInterval(() => void agent.quitIfGone(), ALIVE_MS)
+    await agent.atRest().finally(() => clearInterval(watch))
   }
 
   /**
@@ -3271,15 +3387,19 @@ export class ChatController extends EventEmitter<ChatEvents> {
     try {
       return await this.checkpoints.snapshot(message)
     } catch (error) {
-      this.pushItem(record, {
-        kind: 'notice',
-        id: randomUUID(),
-        tone: 'error',
-        text: 'Couldn’t save a version, so this message can’t be undone.',
-        detail: describeError(error).message,
-      })
+      this.noVersion(record, describeError(error).message)
       return null
     }
+  }
+
+  private noVersion(record: TurnRecord, detail?: string) {
+    this.pushItem(record, {
+      kind: 'notice',
+      id: randomUUID(),
+      tone: 'error',
+      text: 'Couldn’t save a version, so this message can’t be undone.',
+      ...(detail ? { detail } : {}),
+    })
   }
 
   /** Tool titles often embed absolute paths; show them relative to the project. */
@@ -3315,6 +3435,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     this.flushTurn(record)
   }
 
+  /** Shows what the agent said or did in the turn, a moment later. */
   private scheduleTurn(record: TurnRecord) {
     if (this.disposed || this.emitTimers.has(record.turn.id)) return
     this.emitTimers.set(

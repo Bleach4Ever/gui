@@ -107,6 +107,12 @@ export function meetsVersion(version: string, floor: string) {
   return true
 }
 
+/** Whether `version` is newer than the CLI Gui comes with, or none Gui can read. */
+export function isNewer(id: PinnedAgentId, version: string) {
+  const spec = __GUI_AGENT_BINARIES__[id][`${process.platform}-${process.arch}`]
+  return spec !== undefined && !meetsVersion(spec.cliVersion, version)
+}
+
 /**
  * Whether Gui may run the user's own CLI: at or above the floor set by hand in
  * scripts/agent-binaries.ts. Codex has no ceiling; the agent health check verifies it starts.

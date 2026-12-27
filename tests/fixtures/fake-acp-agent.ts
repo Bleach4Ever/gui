@@ -1,4 +1,11 @@
-import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -32,10 +39,49 @@ export interface FakePlan {
   }
   /** The agent answers a message with an error */
   fails?: boolean
+  /**
+   * It says when it works and when it rests, as Claude Code does, and goes on by itself when told
+   * to (`wake`). What it does before it answers a message, and straight after; `restless`, it
+   * never says that it rests then. `fails`: the answer is an error. `version`: which one it is.
+   */
+  claude?: {
+    before?: Step[]
+    after?: Step[]
+    restless?: boolean
+    fails?: boolean
+    version?: string
+  }
 }
 
-/** The file that ends the work of subagent `id`. */
+/**
+ * What the agent does by itself, one after the other until it's cancelled: say it's at work or at
+ * rest (or another `state`), that it asks its model (as it does right after `running`) or that its
+ * adapter `compacts` the chat, say something, show a step, whole or as it begins, ask to
+ * write, write a file, or wait for the test (`finish`). `gone`: Claude Code itself has ended and
+ * only its adapter is left.
+ */
+export type Step =
+  | 'running'
+  | 'idle'
+  | 'asks'
+  | 'compacts'
+  | `state:${string}`
+  | 'step'
+  | 'step:begins'
+  | 'ask'
+  | 'gone'
+  | `say:${string}`
+  | `write:${string}`
+  | `wait:${string}`
+
+/** The file that ends the work of subagent `id`, or a wait for `id`. */
 export const finish = (plan: string, id: string) => `${plan}.${id}`
+
+/** Has the agent go on by itself, as Claude does when a command it left running ends. */
+export function wake(plan: string, steps: Step[]) {
+  writeFileSync(`${plan}.next`, JSON.stringify(steps))
+  renameSync(`${plan}.next`, `${plan}.wake`)
+}
 
 if (import.meta.main) {
   const log = (step: string) =>
@@ -93,6 +139,111 @@ if (import.meta.main) {
     await work(root, 'helper')
     if (helper.nested) await work('helper', 'nested')
   }
+  const update = (sessionId: string, update: object) =>
+    write({ method: 'session/update', params: { sessionId, update } })
+  const tell = (sessionId: string, message: object) =>
+    write({
+      method: '_claude/sdkMessage',
+      params: { sessionId, message: { type: 'system', ...message } },
+    })
+  let messages = 0
+  let gone = false
+  /** Does `steps`; whether it was cancelled first, which leaves out the rest. */
+  const act = async (sessionId: string, steps: Step[]) => {
+    const messageId = `message-${++messages}`
+    let cancelled = false
+    cancels.set(sessionId, () => {
+      cancelled = true
+    })
+    for (const step of steps) {
+      const [what] = step.split(':', 1)
+      const detail = step.slice(what.length + 1)
+      if (gone) await new Promise(() => {})
+      if (what === 'running' || what === 'idle' || what === 'state') {
+        const state = detail || what
+        // Logged first, so it stands before whatever Gui does about it.
+        log(state)
+        tell(sessionId, { subtype: 'session_state_changed', state })
+        if (what !== 'running') continue
+        const claude_code_version = plan.claude?.version ?? '2.1.296'
+        tell(sessionId, { subtype: 'init', claude_code_version })
+        tell(sessionId, { subtype: 'status', status: 'requesting' })
+      } else if (cancelled) continue
+      else if (what === 'asks') tell(sessionId, { subtype: 'status', status: 'requesting' })
+      else if (what === 'compacts') {
+        tell(sessionId, { subtype: 'status', status: 'compacting' })
+        const toolCallId = 'compact'
+        const title = 'Compact conversation'
+        const call = { toolCallId, title, kind: 'think', status: 'in_progress' }
+        update(sessionId, { sessionUpdate: 'tool_call', ...call })
+        update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' })
+        update(sessionId, { sessionUpdate: 'usage_update', used: 1, size: 200_000 })
+        log('compacted')
+      } else if (what === 'gone') {
+        gone = true
+        log('gone')
+      } else if (what === 'say')
+        update(sessionId, {
+          sessionUpdate: 'agent_message_chunk',
+          messageId,
+          content: { type: 'text', text: detail },
+        })
+      else if (what === 'step')
+        update(sessionId, {
+          sessionUpdate: 'tool_call',
+          toolCallId: detail ? 'step' : `step-${Math.random()}`,
+          title: 'Write a file',
+          kind: 'edit',
+          status: detail === 'begins' ? 'in_progress' : 'completed',
+        })
+      else if (what === 'ask') {
+        const answer = new Promise<void>((resolve) => answers.set('ask', resolve))
+        write({
+          id: 'ask',
+          method: 'session/request_permission',
+          params: {
+            sessionId,
+            toolCall: { toolCallId: 'write', title: 'Write a file', kind: 'execute' },
+            options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+          },
+        })
+        await answer
+      } else if (what === 'write') {
+        const [file, text] = detail.split('=')
+        writeFileSync(file, text)
+        log(`wrote:${file}`)
+      } else {
+        while (!cancelled && !existsSync(finish(process.env.FAKE_PLAN ?? '', detail)))
+          await sleep(10)
+      }
+    }
+    cancels.delete(sessionId)
+    return cancelled
+  }
+  const converse = async (
+    id: unknown,
+    sessionId: string,
+    claude: NonNullable<FakePlan['claude']>,
+  ) => {
+    const cancelled = await act(sessionId, ['running', ...(claude.before ?? [])])
+    log('answered')
+    write(
+      claude.fails
+        ? { id, error: { code: -32603, message: 'It broke' } }
+        : { id, result: { stopReason: cancelled ? 'cancelled' : 'end_turn' } },
+    )
+    await act(sessionId, [...(claude.after ?? []), ...(claude.restless ? [] : ['idle' as const])])
+  }
+  const listen = async (sessionId: string) => {
+    const file = `${process.env.FAKE_PLAN}.wake`
+    for (;;) {
+      await sleep(10)
+      if (!existsSync(file)) continue
+      const steps: Step[] = JSON.parse(readFileSync(file, 'utf8'))
+      rmSync(file)
+      await act(sessionId, steps)
+    }
+  }
   log('start')
   for await (const line of createInterface({ input: process.stdin })) {
     if (!line) continue
@@ -108,6 +259,7 @@ if (import.meta.main) {
       if (plan.crash) process.exit(1)
       log('new')
       write({ id, result: { sessionId: `session-${process.pid}` } })
+      if (plan.claude) void listen(`session-${process.pid}`)
     } else if (method === 'session/load') {
       log(`load:${params.sessionId}`)
       write(
@@ -118,6 +270,10 @@ if (import.meta.main) {
     } else if (method === 'session/prompt') {
       log('prompt')
       plan = read()
+      if (plan.claude) {
+        void converse(id, params.sessionId, plan.claude)
+        continue
+      }
       const { subagent } = plan
       if (subagent)
         report(params.sessionId, 'helper', subagent.quiet ? undefined : { state: 'running' })
@@ -132,6 +288,9 @@ if (import.meta.main) {
       // Cancelling the agent's own session ends what it started, as Codex does.
       const own = cancels.get(params.sessionId)
       for (const cancel of own ? [own] : cancels.values()) cancel()
-    } else if (id !== undefined) write({ id, result: {} })
+    } else if (gone) write({ id, error: { code: -32002, message: 'Resource not found' } })
+    else if (method === 'session/set_config_option')
+      write({ id, error: { code: -32602, message: `Unknown config option: ${params.configId}` } })
+    else if (id !== undefined) write({ id, result: {} })
   }
 }

@@ -53,7 +53,9 @@ function lockEntry(lock: string, dir: string) {
  * claude-agent-sdk 0.3.296 passes Claude Code the same flags, initialize fields and control
  * requests as 0.3.319; each SDK 0.3.N is built for Claude Code 2.1.N. The adapter's
  * cancel handling describes 2.1.293 and 2.1.296; what it reads from newer CLIs (2.1.303+)
- * is optional. Claude Code must also stay on the pinned 2.1 line.
+ * is optional. Claude Code must also stay on the pinned 2.1 line, and never go below 2.1.183:
+ * one that old doesn't say it's idle while a command it left running goes on, and a message
+ * would wait for that (`atRest` in chat.ts).
  *
  * Codex 0.164.0 (2026-10-23). codex-acp 2.6.0 calls `thread/sample` on app-server, new in
  * Codex 0.164.0; every other method it calls is older. Its 0.165 and 0.166 bumps only

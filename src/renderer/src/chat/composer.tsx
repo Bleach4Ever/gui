@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react'
 import { withFileNames } from '../../../shared/file-links'
+import { turnName } from '../../../shared/reply-text'
 import { matchesShortcut, shortcutText } from '../../../shared/shortcuts'
 import type { ChatMeta, Problem, VariationAction, VariationsShown } from '../../../shared/types'
 import { gui } from '../lib/api'
@@ -337,7 +338,7 @@ export function Composer({
         {followUp && (
           <FollowUpCard
             number={followUp.index + 1}
-            prompt={withFileNames(followUp.prompt)}
+            prompt={withFileNames(turnName(followUp))}
             onRemove={() => {
               setFollowUp(null)
               input.current?.focus({ preventScroll: true })

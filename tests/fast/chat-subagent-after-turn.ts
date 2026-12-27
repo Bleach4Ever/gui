@@ -1,160 +1,31 @@
-// Isolated process: the Electron stub must not replace modules used by other fast tests.
-import { mock } from 'bun:test'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { AgentId, SubagentItem } from '../../src/shared/types'
-import { ELECTRON_EXPORTS } from '../electron-stand-in'
+import type { SubagentItem } from '../../src/shared/types'
 import { type FakePlan, finish } from '../fixtures/fake-acp-agent'
+import {
+  agentPid,
+  type Chat,
+  cleanUp,
+  end,
+  history,
+  planFile,
+  remove,
+  replan,
+  scene as run,
+  steps,
+  until,
+  untrust,
+} from './agent-chat'
 
-const userData = await mkdtemp(join(tmpdir(), 'gui-chat-subagent-'))
-const noop = () => undefined
-mock.module('electron', () => ({
-  ...ELECTRON_EXPORTS,
-  app: Object.assign(new EventEmitter(), {
-    isPackaged: false,
-    getPath: () => userData,
-    getAppPath: () => userData,
-    getVersion: () => '0.0.0',
-    whenReady: () => new Promise(noop),
-  }),
-}))
-
-// This computer's login shell, home and git settings have no part in it, nor has what
-// another test left in GUI_PATH. PATH is set by name: on Windows a copy has only `Path`.
-const own = { HOME: userData, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
-Object.assign(process.env, own)
-const shellEnv = { ...(await import('../../src/main/shell-env')) }
-mock.module('../../src/main/shell-env', () => ({
-  ...shellEnv,
-  getShellEnv: async () => ({ ...process.env, PATH: process.env.PATH }),
-  addToPath: async () => {},
-}))
-
-const log = join(userData, 'log')
-const planFile = join(userData, 'plan')
-const agent = {
-  command: process.execPath,
-  args: [join(import.meta.dirname, '..', 'fixtures', 'fake-acp-agent.ts')],
-  env: { FAKE_LOG: log, FAKE_PLAN: planFile },
-}
-await writeFile(join(userData, 'agents.json'), JSON.stringify({ Fake: agent }))
-const FAKE = 'custom:Fake' as AgentId
-
-const history = await import('../../src/main/history')
-const { agentHealth } = await import('../../src/main/agent-status')
-const { setAutoApprove } = await import('../../src/main/auto-approve')
-const { ChatController } = await import('../../src/main/chat')
-const { trust, untrust } = await import('../../src/main/trust')
-const store = agentHealth as unknown as {
-  check: (id: AgentId) => Promise<void>
-  set: (id: AgentId, patch: { status: 'ready' }) => void
-}
-store.check = () => Promise.resolve()
-await agentHealth.rescan()
-store.set(FAKE, { status: 'ready' })
-
-async function until(what: string, holds: () => boolean) {
-  for (let i = 0; i < 4000; i++) {
-    if (holds()) return
-    await sleep(5)
-  }
-  assert.fail(`Never happened: ${what}`)
-}
-/** What the agent and the snapshots did in this scene, in order; `pid` is the agent's last. */
-const steps = () =>
-  readFileSync(log, 'utf8')
-    .split('\n')
-    .flatMap((line) => (line ? [line.split(' ')[0]] : []))
-const agentPid = () => Number(readFileSync(log, 'utf8').trim().split(' ').at(-1))
-/** Ends the work of a subagent. */
-const end = (id: string) => writeFileSync(finish(planFile, id), '')
-
-/**
- * Removes a file or folder of the test's. Windows holds a folder a process worked in for a moment
- * after that has ended, and Bun's `rm` tries only once, whatever its `maxRetries`.
- */
-async function remove(path: string) {
-  for (let i = 0; ; i++) {
-    try {
-      return await rm(path, { recursive: true, force: true })
-    } catch (error) {
-      const { code = '' } = error as NodeJS.ErrnoException
-      if (i === 50 || !['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY'].includes(code)) throw error
-      await sleep(100)
-    }
-  }
-}
-/** What stays in the temporary folder says nothing of Gui: a test that passed still does. */
-const cleanUp = () =>
-  remove(userData).catch((error) => console.log(`Left behind: ${error.message}`))
-
-let folders = 0
-/** One scene: a chat of its own, whose first message has the agent do as `plan` says. */
-async function scene(
-  plan: FakePlan,
-  act: (chat: Awaited<ReturnType<typeof open>>) => Promise<void>,
-) {
-  writeFileSync(log, '')
-  writeFileSync(planFile, JSON.stringify(plan))
-  for (const id of ['helper', 'nested']) await remove(finish(planFile, id))
-  const chat = await open()
-  try {
-    await act(chat)
-  } finally {
-    await chat.controller.dispose()
-    history.releaseHistoryFile(chat.file)
-    // Closing a chat ends its agent, which on Windows holds the folder until it's gone.
-    const pids = readFileSync(log, 'utf8').match(/\d+$/gm) ?? []
-    for (const pid of new Set(pids)) await until(`agent ${pid} ended`, () => !alive(Number(pid)))
-  }
-}
-function alive(pid: number) {
-  try {
-    return process.kill(pid, 0)
-  } catch {
-    return false
-  }
-}
-async function open() {
-  const root = join(userData, `project-${++folders}`)
-  await mkdir(root)
-  await trust(root)
-  setAutoApprove(root, false)
-  const file = await history.claimHistoryFile(root)
-  const checkpoints = {
-    snapshot: async (message: string) => {
-      appendFileSync(log, `${message.split(' ')[0]}\n`)
-      return 'a'.repeat(40)
-    },
-    diff: async () => [],
-    turnSlot: () => ({ ready: Promise.resolve(), release: noop }),
-    storeEarly: noop,
-  }
-  const controller = new ChatController(root, checkpoints as never, {
-    agentId: FAKE,
-    docked: false,
-    saved: null,
-    historyFile: file,
-    recordings: { retain: noop, attachments: async () => [] } as never,
-    toolAccess: () => null,
-    viewport: () => null,
-    startupReport: () => '',
-  })
-  const turn = () => controller.snapshot().turns.at(-1)
+const scene = (plan: FakePlan, act: (chat: ReturnType<typeof withHelper>) => Promise<void>) =>
+  run(plan, (chat) => act(withHelper(chat)))
+function withHelper(chat: Chat) {
+  const { controller, turn } = chat
   const helper = (id = 'helper') =>
     turn()?.items.find((item): item is SubagentItem => item.kind === 'subagent' && item.id === id)
   return {
-    root,
-    file,
-    controller,
-    turn,
+    ...chat,
     helper,
-    meta: () => controller.snapshot().meta,
     /** Sends a message, and gives Gui a moment with the agent's answer; the helper goes on. */
     async answered() {
       const { length } = steps()
@@ -163,7 +34,6 @@ async function open() {
       await until('the helper is there', () => helper() !== undefined)
       await sleep(100)
     },
-    over: () => until('the turn ended', () => !controller.busy),
   }
 }
 
@@ -174,7 +44,7 @@ try {
     assert.equal(helper()?.status, 'running', 'a subagent still at work was shown as done')
     assert.equal(turn()?.status, 'running')
     assert.equal(controller.turnRunning, true)
-    writeFileSync(planFile, '{}')
+    replan({})
     assert.equal(controller.send('And this'), true)
     assert.equal(meta().queue.length, 1)
     end('helper')
@@ -308,7 +178,7 @@ try {
       assert.equal(turn()?.status, 'error')
       assert.match(turn()?.error ?? '', /stopped unexpectedly/)
       assert.equal(helper()?.status, 'stopped')
-      writeFileSync(planFile, '{}')
+      replan({})
       controller.send('And this')
       await over()
       assert.equal(turn()?.status, 'done')

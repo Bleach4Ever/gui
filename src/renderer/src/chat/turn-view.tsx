@@ -167,11 +167,14 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
   return (
     <TurnPresentationScope id={turn.id}>
       <article className="group/turn relative flex flex-col gap-3">
-        {/* Who said what, for a screen reader; its heading keys step from message to message. */}
-        <Row rowKey={`${turn.id}:user`}>
-          <h3 className="sr-only">You</h3>
-          <UserMessage turn={turn} />
-        </Row>
+        {/* Who said what, for a screen reader; its heading keys step from message to message.
+            No message when the agent began by itself. */}
+        {turn.prompt && (
+          <Row rowKey={`${turn.id}:user`}>
+            <h3 className="sr-only">You</h3>
+            <UserMessage turn={turn} />
+          </Row>
+        )}
         {/* Undone: dimmed, but still readable; the result's "Undone" badge says why. */}
         <div className={cn('flex flex-col gap-3', turn.reverted && UNDONE)}>
           <h3 className="sr-only">{agent}</h3>
@@ -479,7 +482,7 @@ function MessageBody({
       {turn.recordings?.map((clip) => (
         <RecordingClip key={clip.id} clip={clip} />
       ))}
-      {turn.followUp && (
+      {turn.followUp?.prompt && (
         <p
           className="flex max-w-7/8 min-w-0 items-center gap-1.5 text-caption text-subtle"
           title={withFileNames(turn.followUp.prompt)}

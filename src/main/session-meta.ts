@@ -19,6 +19,13 @@ export function sessionMeta(agent: AgentDefinition, policy: PermissionPolicy | u
   return {
     ...permissions,
     claudeCode: {
+      // Whether Claude is working or idle, as Claude Code itself says (agent.ts `working`): it also
+      // goes on by itself, once a command it left running ends, and nothing else says when that's over.
+      // `status` says when it asks its model, and `init` which Claude Code it is.
+      emitRawSDKMessages: ['session_state_changed', 'status', 'init'].map((subtype) => ({
+        type: 'system',
+        subtype,
+      })),
       options: {
         allowedTools,
         settings: { permissions: { ask } },

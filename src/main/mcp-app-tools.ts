@@ -44,7 +44,7 @@ export function describeTurns(turns: Turn[], limit: number): string {
   const finished = turns.filter((turn) => turn.status !== 'running').slice(-limit)
   return finished
     .map((turn) => {
-      const prompt = turn.prompt.replace(/\s+/g, ' ').trim()
+      const prompt = turn.prompt.replace(/\s+/g, ' ').trim() || '(begun by the agent itself)'
       const head = `${turn.index + 1}. [${STATUS[turn.status]}${turn.reverted ? ', undone' : ''}] ${prompt.length > 300 ? `${prompt.slice(0, 300)}…` : prompt}`
       const changes = (turn.changes ?? []).map(
         (change) =>

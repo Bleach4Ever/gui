@@ -40,7 +40,8 @@ beforeEach(async () => {
 afterEach(async () => {
   jest.useRealTimers()
   mock.restore()
-  if (savedGuiPath !== undefined) process.env.GUI_PATH = savedGuiPath
+  if (savedGuiPath === undefined) delete process.env.GUI_PATH
+  else process.env.GUI_PATH = savedGuiPath
   await rm(home, { recursive: true, force: true })
 })
 

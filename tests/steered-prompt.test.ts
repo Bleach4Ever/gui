@@ -52,6 +52,15 @@ describe('steered messages', () => {
     expect(text(describeFollowUp(plain, false))).not.toContain('they added')
   })
 
+  test('a follow-up on a reply the agent began by itself quotes no message', () => {
+    const said = text(
+      describeFollowUp({ ...turn, prompt: '', items: turn.items.slice(0, 1) }, false),
+    )
+    expect(said).toContain('You began it by yourself, with no message from them.')
+    expect(said).not.toContain('They asked:')
+    expect(said).toContain('> Changing the header.')
+  })
+
   test('a retry carries them, quoted, and nothing when there were none', () => {
     expect(describeSteeredBefore([])).toEqual([])
     expect(text(describeSteeredBefore(['Darker blue', 'And the footer']))).toBe(

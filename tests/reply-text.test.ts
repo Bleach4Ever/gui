@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { replyText } from '../src/shared/reply-text'
+import { replyText, turnName } from '../src/shared/reply-text'
 import type { TurnItem } from '../src/shared/types'
 
 describe('replyText', () => {
@@ -24,4 +24,13 @@ describe('replyText', () => {
   test('is empty when the agent wrote nothing', () => {
     expect(replyText([])).toBe('')
   })
+})
+
+test('a turn is quoted by its message, or by how its reply starts when it has none', () => {
+  const items = [
+    { kind: 'text', id: 'a', text: `The build is done. ${'x'.repeat(300)}` },
+  ] as TurnItem[]
+  expect(turnName({ prompt: 'Start the build', items })).toBe('Start the build')
+  expect(turnName({ prompt: '', items })).toBe(`The build is done. ${'x'.repeat(181)}`)
+  expect(turnName({ prompt: '', items: [] })).toBe('')
 })
