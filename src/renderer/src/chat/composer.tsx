@@ -285,6 +285,8 @@ export function Composer({
   const sendToTerminal = async () => {
     if (!meta.feedbackRequest || sending.current) return
     sending.current = true
+    // The line goes once it's sent, and would take the keyboard with it.
+    input.current?.focus({ preventScroll: true })
     try {
       const sent = await sendFeedback(meta.feedbackRequest, draft)
       setNotice(sent ? FEEDBACK_SENT : 'Couldn’t reach the terminal. Your message is still here.')

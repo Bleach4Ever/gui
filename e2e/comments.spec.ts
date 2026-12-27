@@ -350,6 +350,13 @@ const PNG = Buffer.from(
   'base64',
 )
 
+/** What in the chat has the keyboard: the message box, or a button by its name. */
+const focused = (session: GuiSession) =>
+  session.chat.evaluate(() => {
+    const el = document.activeElement
+    return el?.closest('[data-composer]') ? 'message box' : (el?.getAttribute('aria-label') ?? '')
+  })
+
 test('with a terminal waiting, its line stays while it can’t be used and says why', async ({
   launch,
 }) => {
@@ -408,8 +415,10 @@ test('with a terminal waiting, its line stays while it can’t be used and says 
   await second
   await expect(terminal).toBeEnabled()
 
+  // The line that had the keyboard goes: it's back in the message box.
   await terminal.click()
   expect((await waiting).text).toContain('Message from the user: [Selection 1] make it smaller')
   await expect(chat.getByRole('status').getByText('Sent to the terminal.')).toBeVisible()
   await expect(anyLine).toHaveCount(0)
+  expect(await focused(session)).toBe('message box')
 })
