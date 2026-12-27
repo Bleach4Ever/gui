@@ -79,6 +79,7 @@ While design mode is active, a transparent overlay view draws outlines, labels, 
 `src/main/source-resolver.ts` resolves elements back to `file:line`:
 
 - React 19 records creation sites in `_debugStack`, which Gui resolves through the dev server's source maps (exact for Vite and Next.js Turbopack; approximate for Next.js webpack).
+- An element a Next.js server component drew names a file built for the server. Gui asks the app's own server for the map of the code that ran (`/__nextjs_source-map`, as React's own tools do) and names the source only if it is still the one that was built and the element's own tag is right there (`resolveServed`). Otherwise the pick says what the page itself gave: the built file, or webpack's rough line. Writing an edited text never goes by that answer; the agent gets it.
 - Astro pages resolve through `data-astro-source-file` and `data-astro-source-loc` attributes emitted by Astro's dev server.
 - Server-rendered pages wait for hydration before reading fibers.
 - Source-map fetching, parsing, and lookup run in a bounded background worker so large maps do not block main.

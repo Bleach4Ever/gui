@@ -217,3 +217,30 @@ test('an edit Gui cannot write itself reaches the agent as page data, apart from
   // The first prompt carries Gui's instructions, which name the block as untrusted.
   expect(prompts[0][0]).toContain('<text_edit_…>')
 })
+
+// What a Next.js server component drew says only where its built code is; Gui asks the app's
+// server for the source. The agent gets that place; Gui itself writes nothing by it.
+test('text a Next.js server component drew goes to the agent, with its own source', async ({
+  launch,
+}) => {
+  test.setTimeout(5 * 60_000)
+  const session = await launch({ fixture: 'next' })
+  const file = join(session.fixture.root, 'app/page.tsx')
+  const before = readFileSync(file, 'utf8')
+  await session.waitForPreview()
+  await useEditAgent(session)
+  const preview = await session.previewPage()
+  await expect(preview.locator('h1')).toHaveText('Gui Next fixture')
+
+  await session.editText('h1')
+  await preview.keyboard.type('Edited in place')
+  await preview.keyboard.press('Enter')
+  const sent = async () => (await session.chatSnapshot()).turns[0] ?? null
+  const turn = await waitFor(sent, 'the edit to be sent to the agent')
+  expect(turn.prompt).toBe('Change this text.')
+  expect(turn.editedFile ?? null).toBeNull()
+  expect(turn.context).toMatchObject([
+    { tag: 'h1', source: { file: 'app/page.tsx', line: 6, column: 7, approximate: false } },
+  ])
+  expect(readFileSync(file, 'utf8')).toBe(before)
+})

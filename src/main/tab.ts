@@ -235,6 +235,7 @@ import {
 } from './setup'
 import type { StillView } from './sheet-stills'
 import { getShellEnv, refreshShellEnv } from './shell-env'
+import { readySources } from './source-resolver'
 import {
   MAX_START_COMMAND,
   REMOTE_PREVIEW_HINT,
@@ -5136,6 +5137,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.highlightedPick = null
     void this.inspector.clearHighlight()
     this.syncOutlined()
+    if (!isRemote) readySources()
     this.picker.start(this.placement, this.cursorOverPreview(), this.previewOffset())
     // Picking has its own bubble, and the panel comes back once it ends.
     if (!isRemote) this.panel.untuck()
@@ -5276,10 +5278,12 @@ export class ProjectTab implements ChatPanelOwner {
     if (!project || !chat) return
     this.queuePick(async () => {
       const node = await edit.node
-      const element =
+      let element =
         node === null
           ? null
-          : await this.inspectElement(node, project, { screenshot: false }).catch(() => null)
+          : await this.inspectElement(node, project, { screenshot: false, served: false }).catch(
+              () => null,
+            )
       if (chat !== this.resources.chat) return
       const board = this.resources.board
       const file = board?.openId
@@ -5299,6 +5303,14 @@ export class ProjectTab implements ChatPanelOwner {
         return
       }
       if (chat !== this.resources.chat) return
+      // Gui writes only by what the page itself says of the source. The agent gets what the app's
+      // server says too, as with a pick.
+      const known =
+        node === null
+          ? null
+          : await this.inspectElement(node, project, { screenshot: false }).catch(() => null)
+      if (chat !== this.resources.chat) return
+      element = known ?? element
       // It goes with the edited element; the user's own picks stay for their next message.
       // Both texts came from the page: they go as page data, never as the message's words.
       const edited: Picked[] = node !== null && element ? [{ ...element, kind: 'element' }] : []
@@ -5920,7 +5932,7 @@ export class ProjectTab implements ChatPanelOwner {
   private async inspectElement(
     nodeId: number,
     project: ProjectInfo,
-    options: { screenshot?: boolean } = {},
+    options: { screenshot?: boolean; served?: boolean } = {},
   ) {
     const origin = this.devOrigin()
     if (this.state.remote) {
@@ -5932,7 +5944,10 @@ export class ProjectTab implements ChatPanelOwner {
     }
     const { root, appDir } = project
     if (!appDir) return this.inspector.inspect(nodeId, root, origin, options)
-    const element = await this.inspector.inspect(nodeId, appRoot(project), origin, options)
+    const element = await this.inspector.inspect(nodeId, appRoot(project), origin, {
+      ...options,
+      repoRoot: root,
+    })
     if (element.source) {
       return {
         ...element,
@@ -5942,6 +5957,7 @@ export class ProjectTab implements ChatPanelOwner {
     const { source } = await this.inspector.inspect(nodeId, root, origin, {
       screenshot: false,
       waitForReact: false,
+      served: false,
     })
     return { ...element, source }
   }
