@@ -208,7 +208,7 @@ import { PreviewMorph } from './preview-morph'
 import { PreviewPresence } from './preview-presence'
 import { PreviewTools, SETTLE_MS } from './preview-tools'
 import { Problems } from './problems'
-import { detectProject, startFramework } from './project'
+import { dependencyRange, detectProject, startFramework } from './project'
 import { canvasFolderLabel, type ProjectCanvas, projectCanvases } from './project-canvases'
 import { retireProject, waitForRetiredProject } from './project-handoff'
 import { ProjectResources } from './project-resources'
@@ -240,6 +240,7 @@ import {
 } from './setup'
 import type { StillView } from './sheet-stills'
 import { getShellEnv, refreshShellEnv } from './shell-env'
+import { readySources } from './source-resolver'
 import {
   MAX_START_COMMAND,
   REMOTE_PREVIEW_HINT,
@@ -288,7 +289,7 @@ import {
 } from './tab-helpers'
 import type { TabHost, TabState } from './tab-host'
 import { Terminals } from './terminals'
-import { collapseText, rewriteText } from './text-edit'
+import { collapseText, rewriteText, writtenAt } from './text-edit'
 import { openAsText } from './text-editor'
 import { thumbnail } from './thumbnail'
 import { hideWindowTooltip, windowTooltip } from './tooltip'
@@ -930,6 +931,8 @@ export class ProjectTab implements ChatPanelOwner {
       this.preview.webContents.stop()
     },
   })
+  /** The address Gui opened by itself at this start and its HTTP status, until `touched` */
+  private opened: { url: string; status: number } | null = null
   /** The view that had the keyboard when the preview's page started loading (`keepKeyboard`). */
   private keyboardBeforeLoad: WebContents | null = null
   /** The user's clicks and keys in the preview, which a page needs to open a browser tab. */
@@ -1152,6 +1155,7 @@ export class ProjectTab implements ChatPanelOwner {
     // agent is done, the panel shrinks to its message box. Coming back to it holds it open.
     this.chatView.webContents.on('blur', () => this.panel.leftChat(false))
     this.chatView.webContents.on('focus', () => this.panel.cancelCollapse())
+    this.chatView.webContents.on('input-event', (_event, input) => this.touched(input.type))
     loadRenderer(this.chatView.webContents, 'chat').catch((error) =>
       console.error('[gui] failed to load chat', error),
     )
@@ -1331,6 +1335,14 @@ export class ProjectTab implements ChatPanelOwner {
   pageAnswered(webContentsId: number | undefined, url: string, status: number, answer: Answer) {
     if (this.disposed || this.preview.webContents.isDestroyed()) return false
     return this.preview.webContents.id === webContentsId && this.early.answered(url, status, answer)
+  }
+
+  /**
+   * Somebody, an agent included, did something here: a click, a key or a scroll anywhere in Gui,
+   * never a mere move. What the preview shows stays, for this start (`DevServer.untouched`).
+   */
+  touched(input = 'keyDown') {
+    if (/Down$|^(mouseWheel|gestureScrollBegin|touchStart)$/.test(input)) this.opened = null
   }
 
   /** The chat panel is the tab's own page; the chrome belongs to the window. */
@@ -1687,6 +1699,12 @@ export class ProjectTab implements ChatPanelOwner {
         if (!this.inExpoGo && !elsewhere) this.early.ask(url)
       })
       devServer.repair = (otherSystem) => this.packagesToRepair(devServer, otherSystem)
+      devServer.untouched = () => {
+        const agent = resources.chat?.busy || this.presence.outsideActive
+        const tool = this.picker.picking || this.recordingTrace || this.website || this.showsPhone
+        const looking = resources.board || this.preview.webContents.isDevToolsOpened()
+        return agent || tool || looking ? null : (this.opened?.status ?? null)
+      }
       this.resources.devServer = devServer
       this.apps = apps
 
@@ -2448,6 +2466,7 @@ export class ProjectTab implements ChatPanelOwner {
    * there is stuck in a script (stuck-page.ts). A canvas frees its frames itself (`checkFrame`).
    */
   private ask(load: () => void, again = load) {
+    this.touched()
     load()
     if (this.resources.board) return
     if (this.stopping?.again) this.stopping.again = again
@@ -2623,7 +2642,11 @@ export class ProjectTab implements ChatPanelOwner {
             closed: resources.signal,
           })
         : null,
-      (options) => (current() ? this.presence.begin(options) : () => {}),
+      (options) => {
+        if (!current()) return () => {}
+        this.touched()
+        return this.presence.begin(options)
+      },
     ).catch((error: unknown) => {
       console.error('[gui] preview tools unavailable', error)
       return null
@@ -3283,6 +3306,7 @@ export class ProjectTab implements ChatPanelOwner {
     const closed = this.disposeProjectResources()
     this.problems.clear()
     void this.inspector.clearHighlight()
+    this.inspector.noteSources(false)
     this.setPreviewVisible(false)
     // For remote previews, switch back to the local partition (destroying the remote WebContents)
     // so a `beforeunload` handler on an untrusted page cannot block teardown or outlive revocation.
@@ -3606,6 +3630,8 @@ export class ProjectTab implements ChatPanelOwner {
     this.heldExit = null
     const was = hadHeldStarting ? 'starting' : this.state.devServer.status
     const wasRunning = was === 'running'
+    // The front end came up after what was shown in its place (`DevServer.findPage`).
+    const moved = wasRunning && !state.attached && state.url !== this.state.devServer.url
     const wasCameUp = this.state.devServer.cameUp
     if (!state.attached || state.status === 'exited' || state.status === 'idle') {
       this.pendingAttachUrl = null
@@ -3639,12 +3665,17 @@ export class ProjectTab implements ChatPanelOwner {
         (state.attached && wasCameUp && currentUrl && sameLoopbackOrigin(currentUrl, state.url)
           ? currentUrl
           : state.url)
-      if (!this.inExpoGo) void this.loadPreview(targetUrl)
+      if (!this.inExpoGo) {
+        void this.loadPreview(targetUrl)
+        this.opened = { url: targetUrl, status: 0 }
+      }
       // Its web page is a build of its own, which nobody sees yet; an earlier one is stale.
       else if (this.state.preview.url) {
         this.preview.webContents.loadURL('about:blank').catch(() => undefined)
         this.patchPreview({ url: null, error: null, visible: false })
       }
+    } else if (state.status === 'running' && state.url && moved) {
+      void this.loadPreview(state.url)
     } else if (state.status === 'exited') {
       // It never came up, or it wasn't the app's own page on screen: no picture to take.
       this.patchPreview({ selecting: false, loading: false })
@@ -4321,6 +4352,7 @@ export class ProjectTab implements ChatPanelOwner {
     // clicks into the page meanwhile: then it's theirs.
     wc.on('input-event', (_event, input) => {
       if (!activeWc()) return
+      this.touched(input.type)
       // The agent's own clicks and keys (preview_click and the rest) aren't the user's.
       if (this.agentInput) return
       if (USER_GESTURES.has(input.type)) this.externalOpens.userInput()
@@ -4352,9 +4384,10 @@ export class ProjectTab implements ChatPanelOwner {
       this.appWait.shown()
       this.patchPreview({ visible: true, error: null })
     })
-    wc.on('did-navigate', (_event, url) => {
+    wc.on('did-navigate', (_event, url, status) => {
       if (!activeWc()) return
       this.committedUrl = url
+      if (this.opened) this.opened = this.opened.url === url ? { url, status } : null
       const stray = this.early.came()
       if (stray) this.forgetBefore(stray)
       this.scriptFailure = null
@@ -4395,6 +4428,10 @@ export class ProjectTab implements ChatPanelOwner {
       this.appWait.stop()
       this.showLoadFailure(url, description)
     })
+    // A page that asks "Leave site?" (an editor, a form, a router) can't hold back Reload, a link,
+    // the app's own reload or the project's closing: nothing can ask here, and Electron would
+    // stay on the old page without a word.
+    wc.on('will-prevent-unload', (event) => event.preventDefault())
     wc.on('render-process-gone', (_event, details) => {
       if (!activeWc()) return
       const stopping = this.stopping
@@ -5176,6 +5213,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.highlightedPick = null
     void this.inspector.clearHighlight()
     this.syncOutlined()
+    if (!isRemote) readySources()
     this.picker.start(this.placement, this.cursorOverPreview(), this.previewOffset())
     // Picking has its own bubble, and the panel comes back once it ends.
     if (!isRemote) this.panel.untuck()
@@ -5316,23 +5354,27 @@ export class ProjectTab implements ChatPanelOwner {
     if (!project || !chat) return
     this.queuePick(async () => {
       const node = await edit.node
-      const element =
+      const inspected = (served: boolean) =>
         node === null
           ? null
-          : await this.inspectElement(node, project, { screenshot: false }).catch(() => null)
+          : this.inspectElement(node, project, { screenshot: false, served }).catch(() => null)
+      const element = await inspected(true)
+      // Where the element's own tag is known to start, only its text may change; else it goes by
+      // what the page itself says of the source.
+      const source = element?.source?.atTag ? element.source : (await inspected(false))?.source
       if (chat !== this.resources.chat) return
       const board = this.resources.board
       const file = board?.openId
         ? await resolveBoardFrameFile(board.root, board.framePath(board.openId))
-        : element?.source
-          ? await resolveEditableSource(project.root, element.source.file)
+        : source && !source.swapped && !source.agentEdits
+          ? await resolveEditableSource(project.root, source.file)
           : null
       if (chat !== this.resources.chat) return
-      const line = board?.openId ? null : (element?.source?.line ?? null)
+      const { line, column } = writtenAt(board?.openId ? null : source)
       // Written by Gui, it's a turn of its own in the chat, with Undo. During a turn, the
       // change would be the agent's to undo; it waits its turn instead.
       const written = { before, after: collapseText(after) }
-      const write = () => rewriteText(file || '', before, after, line)
+      const write = () => rewriteText(file || '', before, after, line, column)
       if (file && (await chat.writeTextEdit(written, file, write))) {
         // The chat's line for it is the only sign a file changed, and holds its Undo.
         if (chat === this.resources.chat && this.panel.untuck()) this.layout()
@@ -5960,7 +6002,7 @@ export class ProjectTab implements ChatPanelOwner {
   private async inspectElement(
     nodeId: number,
     project: ProjectInfo,
-    options: { screenshot?: boolean } = {},
+    options: { screenshot?: boolean; served?: boolean } = {},
   ) {
     const origin = this.devOrigin()
     if (this.state.remote) {
@@ -5972,7 +6014,10 @@ export class ProjectTab implements ChatPanelOwner {
     }
     const { root, appDir } = project
     if (!appDir) return this.inspector.inspect(nodeId, root, origin, options)
-    const element = await this.inspector.inspect(nodeId, appRoot(project), origin, options)
+    const element = await this.inspector.inspect(nodeId, appRoot(project), origin, {
+      ...options,
+      repoRoot: root,
+    })
     if (element.source) {
       return {
         ...element,
@@ -5982,6 +6027,7 @@ export class ProjectTab implements ChatPanelOwner {
     const { source } = await this.inspector.inspect(nodeId, root, origin, {
       screenshot: false,
       waitForReact: false,
+      served: false,
     })
     return { ...element, source }
   }
@@ -6284,6 +6330,14 @@ export class ProjectTab implements ChatPanelOwner {
       )
   }
 
+  /** Has the preview note where Astro's elements were written, which its toolbar takes away. */
+  private async noteSources(project: ProjectInfo) {
+    const astro =
+      startFramework(project, false) === 'astro' ||
+      (await dependencyRange('astro', [appRoot(project)])) !== null
+    if (this.state.project === project && !this.disposed) this.inspector.noteSources(astro)
+  }
+
   /**
    * Gets the project running: installs dependencies if they're missing or changed, then
    * starts the dev server. An untrusted project asks first, whether it's opening or the user
@@ -6293,6 +6347,7 @@ export class ProjectTab implements ChatPanelOwner {
     const { project, setup } = this.state
     const devServer = this.resources.devServer
     if (!project || !devServer || setup?.apps) return
+    void this.noteSources(project)
     // Undo needs git from the first turn: find out now whether it runs, so a missing install
     // shows as a banner rather than macOS's own prompt mid-turn.
     void developerTools.gitAvailable()

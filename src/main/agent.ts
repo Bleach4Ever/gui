@@ -362,7 +362,8 @@ function reportModels(agentId: AgentId, models: ModelSettings | null) {
 /**
  * The banner pi's adapter sends as an agent message just after session/new (its version,
  * commands, and any update notice). The chat starts the session inside the first turn, so
- * it would open that turn's reply; the adapter reports its exact text in `_meta`.
+ * it would open that turn's reply; the adapter reports its exact text in `_meta`. Gui's copy of
+ * the adapter sends none, since writing it held up the session (patches/pi-acp@0.0.34.patch).
  */
 function sessionGreeting(meta: Record<string, unknown> | null | undefined) {
   const piAcp = meta?.piAcp
@@ -384,6 +385,8 @@ const AUTH_STATUS_METHOD = '_auth/status_update'
 /** claude-agent-acp's extension passing on the messages of Claude Code's own that Gui asks for. */
 const CLAUDE_MESSAGE_METHOD = '_claude/sdkMessage'
 const SESSION_GONE = acp.RequestError.resourceNotFound().code
+/** How long `cancel` waits for the agent to take the message */
+const CANCEL_SENT_MS = 500
 
 function reportsAuthStatus(capabilities: acp.AgentCapabilities | null | undefined) {
   const meta = capabilities?._meta
@@ -470,6 +473,8 @@ export class AgentSession {
   private quit: (error: DetailedError) => void = () => undefined
   /** `quitIfGone` is waiting for its answer */
   private checking = false
+  /** The message to stop, until the agent has taken it */
+  private cancelling: Promise<void> | null = null
 
   constructor(
     readonly agentId: AgentId,
@@ -926,10 +931,24 @@ export class AgentSession {
     return this.models
   }
 
+  /**
+   * Asks the agent to stop what it's doing. One that no longer reads, with a message (a picture,
+   * say) still half in its pipe, never takes that: it stays on its way, once, and the caller goes
+   * on to its own limit, which ends the agent.
+   */
   async cancel() {
     const { connection, sessionId } = this
     if (!connection || !sessionId) return
-    await connection.agent.notify(acp.methods.agent.session.cancel, { sessionId })
+    this.cancelling ??= connection.agent
+      .notify(acp.methods.agent.session.cancel, { sessionId })
+      .finally(() => {
+        this.cancelling = null
+      })
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, CANCEL_SENT_MS)
+    })
+    await Promise.race([this.cancelling, late]).finally(() => clearTimeout(timer))
   }
 
   /** Stops one subagent's current work; the agent and its other subagents go on. */

@@ -1131,9 +1131,15 @@ export function isChatGrab(value: unknown): value is ChatGrab {
 export interface SourceLocation {
   /** POSIX path relative to the project root */
   file: string
+  /** Good to look at, not to write to: a change to its text is the agent's to make */
+  agentEdits?: true
   line: number
   column?: number
   approximate: boolean
+  /** Only a hot update's name says the file: Gui itself writes nothing there. */
+  swapped?: true
+  /** The element's own tag was seen to start right there: the only text of it Gui may rewrite */
+  atTag?: true
 }
 
 export interface ElementContext {

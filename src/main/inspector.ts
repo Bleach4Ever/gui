@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { nativeTheme, type WebContents } from 'electron'
 import {
   CROP_MARGIN,
@@ -15,6 +16,7 @@ import {
 import { ACCENT, FILL } from '../shared/theme'
 import type { ElementContext, Point, Rect, SourceLocation } from '../shared/types'
 import { hintWords } from '../shared/voice'
+import { locateWritten, parseWritten, WRITTEN } from './framework-source'
 import {
   type BackgroundLayer,
   type ContrastInfo,
@@ -24,9 +26,25 @@ import {
   type MatchedStylesPayload,
   type PlatformFontUsage,
 } from './inspect-details'
+import {
+  addSources,
+  locateNoted,
+  NOTE_SOURCES,
+  NOTES_WORLD,
+  READ_SOURCES,
+  type SourceTag,
+} from './noted-source'
 import { PageArrival } from './page-arrival'
 import { awaitCapture, drawnAgain, onScreen, ownScriptsCame, whileDrawing } from './page-capture'
-import { normalizeSourcePath, projectRelativePath, resolveStack } from './source-resolver'
+import { type PlaceFacts, placeNow } from './react-place'
+import {
+  type DrawnElement,
+  normalizeSourcePath,
+  projectRelativePath,
+  resolveServed,
+  resolveStack,
+  type StackFrame,
+} from './source-resolver'
 
 const COMMAND_TIMEOUT_MS = 15_000
 /** Gui's accent for the current appearance, as the protocol takes colors. */
@@ -160,6 +178,8 @@ const PROPERTY_DEFAULTS: Record<string, string[]> = {
 }
 const MAX_HTML = 4000
 const REACT_TIMEOUT_MS = 4000
+/** It only reads what's there; the page can be stuck in a script of its own. */
+const WRITTEN_TIMEOUT_MS = 1000
 
 /**
  * Attributes some dev servers put on elements, naming the file (and `line:column`) that
@@ -174,6 +194,8 @@ const SOURCE_ANCESTORS = 10
 /** Bounds the walk from the picked element to the document. */
 const MAX_LINEAGE = 64
 const MAX_FILE_STACK = 5
+/** Reading noted sources only looks at the page; it can be stuck in a script of its own. */
+const NOTES_TIMEOUT_MS = 1000
 
 /**
  * The only part of extraction that runs as page JavaScript: React's fiber data is
@@ -217,16 +239,188 @@ export const REACT_INFO = `async function (wait) {
     path.unshift(part)
   }
 
+  // React keeps two copies of a fiber, and the element points to the one it was made with. The
+  // ones on the page are found from the root down: the fiber's, then those around it.
+  const onPage = (fiber) => {
+    const up = []
+    for (let f = fiber; f && up.length < 5000; f = f.return) up.push(f)
+    const root = up.pop()
+    const path = [(root.stateNode && root.stateNode.current) || root]
+    for (let steps = 0; up.length; ) {
+      const f = up.pop()
+      let now = path[path.length - 1].child
+      while (now && now !== f && now !== f.alternate && steps++ < 200000) now = now.sibling
+      if (!now || steps >= 200000) return [fiber]
+      path.push(now)
+    }
+    return path.reverse()
+  }
+  // Goes through the elements a fiber holds as its children (\`deep\`: and theirs) until one will do.
+  const heldBy = (fiber, deep, will) => {
+    const all = fiber && fiber.memoizedProps
+    const seen = all ? [Array.isArray(all) || all.$$typeof ? all : all.children] : []
+    for (let i = 0; i < seen.length && i < 20000; i++) {
+      const node = seen[i]
+      if (Array.isArray(node)) for (const child of node.slice(0, 20000)) seen.push(child)
+      else if (node && node.props && will(node)) return node
+      else if (node && node.props && deep) seen.push(node.props.children)
+    }
+  }
+  const lookOf = (fiber) => {
+    const all = fiber.memoizedProps || {}
+    const names = Object.keys(all).filter((name) => name !== 'children' && name !== 'ref')
+    const props = {}
+    for (const name of names) props[name] = typeof all[name] === 'string' ? all[name] : null
+    const text = typeof all.children === 'string' ? all.children : null
+    return names.length < 100 && JSON.stringify([props, text]).length < 20000 ? { tag: fiber.type, props, text } : null
+  }
+  const codeOf = (owner) => {
+    let type = owner && typeof owner.tag === 'number' && onPage(owner)[0].type
+    for (let i = 0; i < 3 && type && typeof type === 'object'; i++) type = type.render || type.type
+    const code = typeof type === 'function' ? Function.prototype.toString.call(type) : null
+    return code && code.length < 200000 ? code : null
+  }
+  const placeOf = (at, type) => ({ line: at.lineNumber, column: at.columnNumber, tag: typeof type === 'string' ? type : null })
+
+  // Whether \`debugStack\` or \`debugSource\` is where the element was written, and where if not.
+  const factsOf = (f, own) => {
+    const path = onPage(f)
+    const now = path[0]
+    const other = now.alternate
+    // Drawing an element again in place, React can keep the place of an earlier drawing. The
+    // one the parent holds has that of the last; what a component returns isn't held anywhere.
+    const last = heldBy(path[1], false, (node) => node.props === now.memoizedProps)
+    if (last && last._debugStack) debugStack = last._debugStack.stack
+    // React 18 gives the last one's to one of its two copies.
+    const at = last && last._source ? [last._source] : [now, other].map((copy) => copy && copy._debugSource).filter(Boolean)
+    const near = []
+    if (at.length) {
+      debugSource = at[0]
+      const add = (node) => { if (node._source && node._source.fileName === at[0].fileName) near.push(placeOf(node._source, node.type)); return near.length >= 40 }
+      for (let i = 0; i < 12 && near.length < 40; i++) heldBy(path[i], true, add)
+    }
+    const names = debugSource ? debugSource.fileName + ' ' + encodeURI(debugSource.fileName) : debugStack
+    const scripts = performance.getEntriesByType('resource').filter(({ name }) => names.includes(name.split(/[?#]/)[0].split('/').pop() || ' ')).slice(-50)
+    return {
+      since: performance.timeOrigin,
+      scripts: scripts.map(({ name, startTime }) => ({ url: name, at: performance.timeOrigin + startTime })),
+      code: codeOf(f._debugOwner),
+      last: !!last || (path.length > 1 && !other),
+      look: own ? lookOf(now) : null,
+      places: at.map((one) => placeOf(one, now.type)),
+      near,
+    }
+  }
+  // Drawing an element again in place, React keeps the stack of its first drawing. A server
+  // component's code has moved on by then (an edit is what drew it again), so its stack is the
+  // one of the element the parent holds now. Not found there, it has none: a wrong line is worse.
+  const stackNow = (f, props) => {
+    if (f !== el[keyOf(el)] || !f.alternate) return f._debugStack.stack
+    const seen = []
+    for (const parent of [f.return, f.return && f.return.alternate, f.alternate.return]) {
+      const held = parent && parent.memoizedProps
+      if (held) seen.push(Array.isArray(held) || held.$$typeof ? held : held.children)
+    }
+    for (let i = 0; i < seen.length && i < 20000; i++) {
+      const node = seen[i]
+      if (!node || typeof node !== 'object') continue
+      if (Array.isArray(node)) { for (const child of node) seen.push(child) }
+      else if (node._payload) seen.push(node._payload.value)
+      else if (node.props === props) return node._debugStack && node._debugStack.stack
+    }
+    return null
+  }
+
+  // Vue: goes through what a component last drew (what an element itself has can be older).
+  const vnodeOf = (component, will) => {
+    const seen = [component.subTree]
+    for (let i = 0; i < seen.length && i < 20000; i++) {
+      const vnode = seen[i]
+      if (will(vnode)) return vnode
+      const inside = vnode.ssContent ? [vnode.ssContent, vnode.ssFallback] : vnode.children
+      if (Array.isArray(inside)) for (const child of inside) if (child && typeof child === 'object') seen.push(child)
+    }
+  }
+  // A big part of a template that never changes is one of them, drawn as HTML from \`el\` to \`anchor\`.
+  const isHtmlWith = (node) => ({ type, children, el: first, anchor }) => {
+    if (typeof type !== 'symbol' || typeof children !== 'string' || !anchor) return false
+    for (let at = first; at; at = at === anchor ? null : at.nextSibling) if (at.contains(node)) return true
+  }
+  const vueLook = ({ type, props, children }) => {
+    // One text can come in a list.
+    const all = { ...props, children: Array.isArray(children) && children.length === 1 && typeof children[0].type === 'symbol' ? children[0].children : children }
+    for (const name in all) if (/^(?:on|key$|ref$|ref_|textContent$|innerHTML$)/.test(name)) delete all[name]
+    const look = lookOf({ type, memoizedProps: all })
+    // What a component is given by whoever uses it lands on its outermost element.
+    const given = []
+    for (let c = el.__vueParentComponent; c && c.subTree.el === el && given.length < 50; c = c.parent) given.push(...Object.keys(c.attrs))
+    return look && { ...look, given }
+  }
+  // It names the file of the component whose template has the element, also when that's handed to
+  // another's slot. For a package's component it's the one that uses it.
+  const drawnByVue = () => {
+    let node = el
+    while (node && !node.__vueParentComponent) node = node.parentElement
+    if (!node) return
+    const inHtml = node !== el && vnodeOf(node.__vueParentComponent, isHtmlWith(el))
+    const vnode = inHtml || vnodeOf(node.__vueParentComponent, (own) => own.el === node && typeof own.type === 'string')
+    const look = () => {
+      if (node === el) return vueLook(vnode)
+      const props = Object.fromEntries(Array.from(el.attributes, ({ name, value }) => [name, value]))
+      const [text, more] = el.childNodes
+      return lookOf({ type: el.localName, memoizedProps: { ...props, children: text && !more && text.data } })
+    }
+    const packaged = ({ __file: file }) => typeof file !== 'string' || /[\\\\/]node_modules[\\\\/]/.test(file)
+    let owner = (vnode && vnode.ctx) || node.__vueParentComponent
+    for (let steps = 0; owner && steps < 50 && componentStack.length < 6; steps++) {
+      const { type, render, vnode: { ctx }, parent } = owner
+      if (!packaged(type)) {
+        const file = type.__file.split(/[\\\\/]/).pop()
+        componentStack.push(type.__name || type.name || file.replace(/\\.\\w+$/, ''))
+        if (!vueFile) {
+          vueFile = type.__file
+          const isIts = (url) => [file, encodeURI(file)].some((name) => url.split('?')[0].endsWith('/' + name)) && !/[?&](?:type|macro)=/.test(url)
+          const scripts = performance.getEntriesByType('resource').filter(({ name }) => isIts(name)).slice(-50)
+          facts = {
+            since: performance.timeOrigin,
+            scripts: scripts.map(({ name, startTime }) => ({ url: name, at: performance.timeOrigin + startTime })),
+            code: Function.prototype.toString.call(render),
+            last: true,
+            look: !steps && vnode && vnode.ctx && (inHtml || node === el) ? look() : null,
+            places: [],
+            near: [],
+          }
+        }
+      }
+      owner = ctx || parent
+    }
+  }
+
   const internal = /^(InnerLayoutRouter|OuterLayoutRouter|RedirectErrorBoundary|RedirectBoundary|HTTPAccessFallback.*|HTTPAccessErrorBoundary|LoadingBoundary|ErrorBoundary.*|InnerScrollAndFocusHandler|ScrollAndFocusHandler|RenderFromTemplateContext|Router|AppRouter|HotReload|ReactDevOverlay|ServerRoot|Root|DevRootHTTPAccessFallbackBoundary|AppDevOverlay.*|ClientPageRoot|ClientSegmentRoot|SegmentViewNode|SegmentStateProvider|SegmentBoundaryTriggerNode|SegmentTrieNode|MetadataBoundary|ViewportBoundary|OutletBoundary|__next_.*|Suspense|StrictMode|Fragment)$/
   const key = fiberKey()
   const componentStack = []
   let debugStack = null
+  let servedStack = null
+  let drawn = null
   let debugSource = null
+  let facts = null
+  let vueFile = null
+  if (!key) try { drawnByVue() } catch {}
   if (key) {
     const fiber = el[key]
     for (let f = fiber, steps = 0; f && !debugStack && !debugSource && steps < 50; f = f._debugOwner || null, steps++) {
       if (f._debugStack && typeof f._debugStack.stack === 'string') debugStack = f._debugStack.stack
-      if (f._debugSource) debugSource = { fileName: f._debugSource.fileName, lineNumber: f._debugSource.lineNumber, columnNumber: f._debugSource.columnNumber }
+      if (debugStack && debugStack.includes('://React/')) {
+        try {
+          // As React drew it: the page may show other text by now, in the middle of an edit in place.
+          const props = el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))]
+          const string = (value) => typeof value === 'string' ? value : null
+          drawn = { id: string(props.id), className: string(props.className), text: string(props.children) }
+          servedStack = stackNow(f, props)
+        } catch {}
+      }
+      if (f._debugSource) debugSource = f._debugSource
+      try { if (debugStack || debugSource) facts = factsOf(f, f === fiber) } catch {}
     }
     // Owner chain = who rendered this (skips providers and pass-through wrappers).
     // Owners are fibers, or plain { name, env, owner } records for server components.
@@ -244,7 +438,8 @@ export const REACT_INFO = `async function (wait) {
       if (name && !internal.test(name) && componentStack[componentStack.length - 1] !== name) componentStack.push(name)
     }
   }
-  return { selector: path.join(' > '), componentStack, debugStack, debugSource }
+  if (debugSource) debugSource = { fileName: debugSource.fileName, lineNumber: debugSource.lineNumber, columnNumber: debugSource.columnNumber }
+  return { selector: path.join(' > '), componentStack, debugStack, debugSource, servedStack, drawn, vueFile, facts }
 }`
 
 /**
@@ -432,12 +627,12 @@ interface ReactInfo {
   componentStack: string[]
   debugStack: string | null
   debugSource: { fileName: string; lineNumber: number; columnNumber?: number } | null
-}
-
-/** An element's source attributes (see SOURCE_ATTRIBUTES); page data, unverified. */
-interface SourceTag {
-  file: string
-  loc: string | null
+  /** The .vue file of the component that drew it, when Vue did */
+  vueFile: string | null
+  facts: PlaceFacts | null
+  /** For what a server component drew: the stack of its last drawing (`debugStack`: its first) */
+  servedStack: string | null
+  drawn: Omit<DrawnElement, 'tag'> | null
 }
 
 /** A node the protocol reported while pushing a path to the frontend. */
@@ -674,6 +869,13 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     super()
     this.dbg = wc.debugger
     this.dbg.on('detach', () => this.emit('detach'))
+    // What the session had on goes with it. Put back later, as the page itself may be going.
+    this.dbg.on('detach', () => {
+      this.noting = null
+      setImmediate(() => {
+        if (this.wantsNotes && !this.wc.isDestroyed()) this.noteSources(true)
+      })
+    })
     wc.on('did-navigate', this.onNavigated)
     wc.on('did-start-navigation', this.onLeaving)
     this.arrival = new PageArrival(
@@ -813,6 +1015,10 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       allowedOrigin?: string
       /** false: read what React has now, for an element already waited for */
       waitForReact?: boolean
+      /** A monorepo's root, when `projectRoot` is the app's folder */
+      repoRoot?: string
+      /** false: not by asking the app's server (`resolveServed`) */
+      served?: boolean
     } = {},
   ): Promise<ElementContext> {
     await this.ready()
@@ -837,6 +1043,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       },
     )
     const react = await pendingReact
+    if (projectRoot !== null && !options.remote) await this.addNotedSources(backendNodeId, lineage)
 
     const attributes: Record<string, string> = {}
     const attrs = described.node.attributes ?? []
@@ -852,13 +1059,27 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       ? await locateSource(react, projectRoot, devOrigin, {
           remote,
           allowedOrigin: options.allowedOrigin,
+          repoRoot: options.repoRoot,
+          servedTag: options.served === false ? undefined : described.node.localName,
         })
       : null
+    // What React didn't render, Svelte or Preact may have.
+    const written =
+      projectRoot === null || remote || reactSource || react?.componentStack.length
+        ? null
+        : await this.writtenSource(backendNodeId)
+    const writtenSource =
+      written && projectRoot !== null
+        ? await locateWritten(written, projectRoot, textFromHtml(rawHtml))
+        : null
     // Pages React didn't render (Astro) can still name their source in dev-mode attributes.
     const source =
       reactSource ??
+      writtenSource ??
       (resolveSources ? await sourceFromAttributes(lineage, projectRoot, remote) : null)
-    const reactStack = react?.componentStack ?? []
+    const reactStack = writtenSource
+      ? fileStack(written?.files.map((file) => ({ file, loc: null })) ?? [])
+      : (react?.componentStack ?? [])
     const componentStack =
       reactSource || reactStack.length > 0 || !resolveSources ? reactStack : fileStack(lineage)
 
@@ -938,6 +1159,64 @@ export class Inspector extends EventEmitter<InspectorEvents> {
         ...(contrast ? { contrast } : {}),
       }
     })
+  }
+
+  /** The script that notes sources, while it's in the page's (`noteSources`) */
+  private noting: Promise<string | null> | null = null
+  private wantsNotes = false
+
+  /**
+   * From the next page on, notes the source attributes the page takes off its elements
+   * (noted-source.ts), or no longer does. The script only runs while the Page domain is on, and
+   * not in the first page a view ever has (tab.ts gives each a blank one). Not awaited: before
+   * that page there's no renderer to answer.
+   */
+  noteSources(on: boolean) {
+    this.wantsNotes = on
+    if (on === (this.noting !== null)) return
+    const before = this.noting
+    this.noting = null
+    try {
+      if (!this.dbg.isAttached()) this.dbg.attach('1.3')
+    } catch {
+      return // The page is gone.
+    }
+    // Async, as a page that's gone throws at once.
+    const send = async <T>(method: string, params?: object) =>
+      (await this.dbg.sendCommand(method, params)) as T
+    if (on) {
+      void send('Page.enable').catch(() => undefined)
+      this.noting = send<{ identifier: string }>('Page.addScriptToEvaluateOnNewDocument', {
+        source: NOTE_SOURCES,
+        worldName: NOTES_WORLD,
+      }).then(
+        ({ identifier }) => identifier,
+        () => null,
+      )
+      return
+    }
+    void before?.then((identifier) => {
+      if (identifier)
+        void send('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => undefined)
+      if (!this.noting) void send('Page.disable').catch(() => undefined)
+    })
+  }
+
+  /** Adds what was noted about the element and those around it to its `lineage`. */
+  private async addNotedSources(backendNodeId: number, lineage: (SourceTag | null)[]) {
+    if (!this.noting && !lineage.some(Boolean)) return
+    const read = async () => {
+      const { frameTree } = await this.cmd<{ frameTree: { frame: { id: string } } }>(
+        'Page.getFrameTree',
+      )
+      const world = await this.cmd<{ executionContextId: number }>('Page.createIsolatedWorld', {
+        frameId: frameTree.frame.id,
+        worldName: NOTES_WORLD,
+      })
+      return this.callOn(backendNodeId, READ_SOURCES, [], world.executionContextId)
+    }
+    const answer = await Promise.race([read().catch(() => null), sleep(NOTES_TIMEOUT_MS, null)])
+    addSources(lineage, answer)
   }
 
   /** backendNodeId of the element's parent element (null for documentElement or detached). */
@@ -1158,6 +1437,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
 
   dispose() {
     this.removeAllListeners()
+    this.wantsNotes = false
     this.dropHighlight()
     if (this.cssIdle) clearTimeout(this.cssIdle)
     this.cssIdle = null
@@ -1370,6 +1650,12 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     }
   }
 
+  /** Where Svelte or Preact say the element was written; null when neither drew it. */
+  private async writtenSource(backendNodeId: number) {
+    const asked = this.callOn(backendNodeId, WRITTEN).catch(() => null)
+    return parseWritten(await Promise.race([asked, sleep(WRITTEN_TIMEOUT_MS, null)]))
+  }
+
   /** The element and `pad` around it, within the viewport; where, in page coordinates. */
   private async capture(
     rect: Rect,
@@ -1416,9 +1702,11 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     backendNodeId: number,
     functionDeclaration: string,
     args: unknown[] = [],
+    executionContextId?: number,
   ): Promise<unknown> {
     const { object } = await this.cmd<{ object: { objectId: string } }>('DOM.resolveNode', {
       backendNodeId,
+      ...(executionContextId === undefined ? {} : { executionContextId }),
     })
     try {
       const { result, exceptionDetails } = await this.cmd<{
@@ -1561,7 +1849,49 @@ function parseReactInfo(value: unknown): ReactInfo | null {
     componentStack,
     debugStack: typeof raw.debugStack === 'string' ? raw.debugStack.slice(0, 20_000) : null,
     debugSource,
+    servedStack: typeof raw.servedStack === 'string' ? raw.servedStack.slice(0, 20_000) : null,
+    drawn: parseDrawn(raw.drawn),
+    vueFile:
+      typeof raw.vueFile === 'string' && /^.{1,1000}\.vue$/.test(raw.vueFile) ? raw.vueFile : null,
+    facts: parseFacts(raw.facts),
   }
+}
+
+function parseFacts(value: unknown): PlaceFacts | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as { [name in keyof PlaceFacts]?: unknown }
+  const list = (value: unknown) => (Array.isArray(value) ? value.slice(0, 50) : [])
+  const look = raw.look as PlaceFacts['look']
+  const strings = (values: unknown[]) =>
+    values.every((value) => value === null || typeof value === 'string')
+  const isPlace = (at: PlaceFacts['near'][number] | null) =>
+    Number.isInteger(at?.line) && strings([at?.tag])
+  return {
+    since: typeof raw.since === 'number' ? raw.since : 0,
+    scripts: list(raw.scripts).filter(
+      (script) => typeof script?.url === 'string' && typeof script.at === 'number',
+    ),
+    code: typeof raw.code === 'string' ? raw.code.slice(0, 200_000) : null,
+    last: raw.last === true,
+    look:
+      typeof look?.tag === 'string' &&
+      look.props &&
+      JSON.stringify(look).length < 30_000 &&
+      strings([look.text, ...Object.values(look.props)])
+        ? look
+        : null,
+    places: list(raw.places).filter(isPlace),
+    near: list(raw.near).filter(isPlace),
+  }
+}
+
+function parseDrawn(value: unknown): ReactInfo['drawn'] {
+  if (!value || typeof value !== 'object') return null
+  const { id, className, text } = value as Record<string, unknown>
+  const known = [id, className, text].every(
+    (part) => part === null || (typeof part === 'string' && part.length <= 10_000),
+  )
+  return known ? ({ id, className, text } as ReactInfo['drawn']) : null
 }
 
 const ENTITIES: Record<string, string> = {
@@ -1651,37 +1981,58 @@ export function textFromHtml(html: string) {
 // React's replayed server-component frames wrap the real URL: rsc://React/Server/<url>?<n>
 const SERVER_FRAME = /(?:rsc|about):\/\/React\/[^/\s]+\/(.+?)\?\d+(?=:\d+:\d+)/g
 
-async function locateSource(
-  react: ReactInfo | null,
-  projectRoot: string | null,
-  devOrigin: string | null,
-  options: { remote?: boolean; allowedOrigin?: string } = {},
-): Promise<SourceLocation | null> {
-  if (!react) return null
-  const { debugSource, debugStack } = react
-  const remote = options.remote === true
-  if (debugSource) {
-    const file = normalizeSourcePath(debugSource.fileName, projectRoot, remote)
-    if (file && (remote || (projectRoot && (await isFile(join(projectRoot, file)))))) {
-      return {
-        file,
-        line: debugSource.lineNumber,
-        column: debugSource.columnNumber,
-        approximate: false,
-      }
-    }
-  }
-  if (!debugStack) return null
-  const unwrapped = debugStack.replace(SERVER_FRAME, (_match, inner: string) => {
+const unwrapServed = (stack: string) =>
+  stack.replace(SERVER_FRAME, (_match, inner: string) => {
     try {
       return decodeURI(inner)
     } catch {
       return inner
     }
   })
-  return resolveStack(unwrapped, projectRoot, devOrigin ?? undefined, {
+
+/** Where the element was written, by React's debug data; exported for tests. */
+export async function locateSource(
+  react: ReactInfo | null,
+  projectRoot: string | null,
+  devOrigin: string | null,
+  options: {
+    remote?: boolean
+    allowedOrigin?: string
+    repoRoot?: string
+    /** The element's tag: its source may be asked of the app's server */
+    servedTag?: string
+  } = {},
+): Promise<SourceLocation | null> {
+  if (!react) return null
+  const { debugSource, debugStack, vueFile, servedStack, drawn, facts, componentStack } = react
+  const remote = options.remote === true
+  const check = (found: SourceLocation, frame: StackFrame | null) => {
+    if (remote || !projectRoot) return found
+    // The page's own objects can throw: then nothing says which drawing the place is of.
+    if (!facts) return { ...found, approximate: true }
+    const options = { projectRoot, origin: devOrigin, owner: componentStack[0] }
+    return placeNow(found, frame, options, facts)
+  }
+  const inFile = debugSource?.fileName ?? vueFile
+  if (inFile) {
+    const file = normalizeSourcePath(inFile, projectRoot, remote)
+    if (file && (remote || (projectRoot && (await isFile(join(projectRoot, file)))))) {
+      const { lineNumber: line = 1, columnNumber: column } = debugSource ?? {}
+      return check({ file, line, column, approximate: !debugSource }, null)
+    }
+  }
+  if (!debugStack) return null
+  const { servedTag: tag, repoRoot } = options
+  if (servedStack && drawn && tag && projectRoot && devOrigin && !remote) {
+    const from = { projectRoot, repoRoot, origin: devOrigin, drawn: { ...drawn, tag } }
+    const served = await resolveServed(unwrapServed(servedStack), from)
+    if (served) return served
+  }
+  return resolveStack(unwrapServed(debugStack), projectRoot, devOrigin ?? undefined, {
     remote,
     allowedOrigin: options.allowedOrigin,
+    since: facts?.since,
+    check,
   })
 }
 
@@ -1731,6 +2082,14 @@ async function sourceFromAttributes(
       passedLibrary = true
       continue
     }
+    if (tag.seen && projectRoot) {
+      const inside = projectRelativePath(tag.file, projectRoot)
+      const located = inside && (await locateNoted(tag, inside, projectRoot))
+      if (located) return { ...located, approximate: located.approximate || passedLibrary }
+      // A component's file: the closest element around it may still have one.
+      if (!tag.loc) continue
+      if (tag.seen.taken) return null
+    }
     // Outside this root: a monorepo app's caller tries again from the repo root.
     const file = projectRelativePath(tag.file, projectRoot, remote)
     if (!file || (!remote && (!projectRoot || !(await isFile(join(projectRoot, file))))))
@@ -1739,7 +2098,8 @@ async function sourceFromAttributes(
     const line = Number(loc?.[1])
     if (!loc || line < 1) return { file, line: 1, approximate: true }
     const column = loc[2] ? Number(loc[2]) : undefined
-    return { file, line, column, approximate: passedLibrary }
+    // On this computer it's checked against the file, unless the page didn't answer just now.
+    return { file, line, column, approximate: passedLibrary || !remote }
   }
   return null
 }

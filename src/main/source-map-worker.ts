@@ -1,7 +1,7 @@
 import { parentPort } from 'node:worker_threads'
 import { type RawSourceMap, SourceMapConsumer } from 'source-map-js'
 import { readCapped } from './capped-body'
-import type { MappedPosition, MapRequest } from './source-map-protocol'
+import type { Build, MappedPosition, MapRequest } from './source-map-protocol'
 
 interface IndexSourceMap {
   version: number | string
@@ -15,6 +15,8 @@ interface LoadedMap {
   bytes: number
 }
 const FETCH_TIMEOUT_MS = 3000
+/** The app's server gives a map in milliseconds; a pick doesn't wait for one that hangs. */
+const SERVED_TIMEOUT_MS = 700
 const MAX_FETCH_BYTES = 32 * 1024 * 1024
 const MAX_REDIRECTS = 5
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
@@ -74,6 +76,7 @@ export async function fetchText(
   url: string,
   allowedOrigin?: string,
   fetchImpl: typeof fetch = fetch,
+  timeoutMs = FETCH_TIMEOUT_MS,
 ): Promise<string | null> {
   try {
     let current = new URL(url)
@@ -82,7 +85,7 @@ export async function fetchText(
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       // Follow redirects manually and ONLY while staying on the exact same origin.
       const res = await fetchImpl(current, {
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
         redirect: 'manual',
       })
       if (REDIRECT_STATUSES.has(res.status)) {
@@ -148,6 +151,15 @@ async function fetchMap(
   fetchImpl: typeof fetch = fetch,
 ): Promise<LoadedMap | null> {
   const code = await fetchText(scriptUrl, allowedOrigin, fetchImpl)
+  return readMap(code, scriptUrl, allowedOrigin, fetchImpl)
+}
+
+async function readMap(
+  code: string | null,
+  scriptUrl: string,
+  allowedOrigin: string | undefined,
+  fetchImpl: typeof fetch,
+): Promise<LoadedMap | null> {
   const ref = code === null ? null : lastSourceMappingUrl(code)
   if (!ref) return null
 
@@ -163,6 +175,10 @@ async function fetchMap(
   }
   if (text === null || Buffer.byteLength(text) > MAX_FETCH_BYTES) return null
 
+  return parseMap(text, baseUrl)
+}
+
+function parseMap(text: string, baseUrl: string): LoadedMap | null {
   const raw: unknown = JSON.parse(text.replace(/^\)\]\}'[^\n]*\n/, '')) // strip XSSI prefix
   if (!isSourceMapInput(raw)) return null
   return { consumer: new MapConsumer(raw), baseUrl, bytes: Buffer.byteLength(text) * 4 }
@@ -172,10 +188,11 @@ async function loadMap(
   scriptUrl: string,
   allowedOrigin?: string,
   fetchImpl: typeof fetch = fetch,
+  since = 0,
 ): Promise<LoadedMap | null> {
   const now = Date.now()
   for (const [key, entry] of mapCache) if (entry.expires <= now) mapCache.delete(key)
-  const cacheKey = `${exactAllowedOrigin(allowedOrigin) ?? ''}\0${scriptUrl}`
+  const cacheKey = `${exactAllowedOrigin(allowedOrigin) ?? ''}\0${since}\0${scriptUrl}`
   if (fetchImpl === fetch) {
     const hit = mapCache.get(cacheKey)
     if (hit) return hit.value
@@ -201,8 +218,9 @@ export async function mapPosition(
   column: number,
   allowedOrigin?: string,
   fetchImpl: typeof fetch = fetch,
+  since?: number,
 ): Promise<MappedPosition | null> {
-  const loaded = await loadMap(scriptUrl, allowedOrigin, fetchImpl)
+  const loaded = await loadMap(scriptUrl, allowedOrigin, fetchImpl, since)
   if (!loaded) return null
   // V8 columns are 1-based, source-map columns 0-based
   const generated = { line, column: Math.max(0, column - 1) }
@@ -223,9 +241,57 @@ export async function mapPosition(
   return null
 }
 
-parentPort?.on('message', async ({ scriptUrl, line, column, allowedOrigin }: MapRequest) => {
+/** Whether the script, as it's served now, has `code` in it and was built from `source`. */
+export async function isBuiltFrom(
+  scriptUrl: string,
+  { code, source }: Build,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const script = await fetchText(scriptUrl, undefined, fetchImpl)
+  if (!script?.includes(code)) return false
+  const map = await readMap(script, scriptUrl, undefined, fetchImpl)
+  const sources = (map?.consumer as { sources?: string[] } | undefined)?.sources ?? []
+  return sources.some((name) => map?.consumer.sourceContentFor(name, true) === source)
+}
+
+let lastServed: { url: string; text: string; map: LoadedMap } | null = null
+
+/**
+ * A position in code the app's server runs, by the map it gives of it at `mapUrl`. The map is
+ * asked for every time, as each save can change it, and only read again when it did change.
+ */
+export async function mapServedPosition(
+  mapUrl: string,
+  line: number,
+  column: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<MappedPosition | null> {
+  const text = await fetchText(mapUrl, undefined, fetchImpl, SERVED_TIMEOUT_MS)
+  if (!text) return null
+  let map = lastServed?.url === mapUrl && lastServed.text === text ? lastServed.map : null
+  if (!map) {
+    map = parseMap(text, mapUrl)
+    if (!map) return null
+    lastServed = map.bytes <= CACHE_BYTES ? { url: mapUrl, text, map } : null
+  }
+  const at: { source: string | null; line: number | null; column: number | null } =
+    map.consumer.originalPositionFor({ line, column: Math.max(0, column - 1) })
+  if (!at.source || at.line === null || at.column === null) return null
+  const content = map.consumer.sourceContentFor(at.source, true)
+  return { source: at.source, line: at.line, column: at.column + 1, content }
+}
+
+// Node.js takes a while over its first fetch: have it behind us before the first pick.
+if (parentPort) void fetch('data:,').catch(() => undefined)
+
+parentPort?.on('message', async (request: MapRequest) => {
+  const { scriptUrl, line, column, allowedOrigin, served, since, build } = request
   try {
-    const result = await mapPosition(scriptUrl, line, column, allowedOrigin)
+    const result = build
+      ? await isBuiltFrom(scriptUrl, build)
+      : served
+        ? await mapServedPosition(scriptUrl, line, column)
+        : await mapPosition(scriptUrl, line, column, allowedOrigin, fetch, since)
     parentPort?.postMessage({ result })
   } catch {
     // Malformed/unavailable maps fall back to approximate locations in the caller.
