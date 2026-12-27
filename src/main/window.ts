@@ -167,6 +167,7 @@ export class ProjectWindow implements TabHost {
     })
     followSurface(this.win)
     guardAppContents(this.win.webContents)
+    this.win.webContents.on('input-event', (_event, input) => this.active?.touched(input.type))
     this.stills = new SheetStills(this.win.webContents)
     nativeTheme.on('updated', this.themeChanged)
     this.win.on('resize', () => this.active.layout())

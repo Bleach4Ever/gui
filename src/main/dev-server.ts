@@ -53,6 +53,10 @@ const REPROBE_STARTING_MS = 350
 const MAX_PRINTED = 10
 /** After this long, accept any listener on the port even if we can't prove it's ours. */
 const OWNERSHIP_GRACE_MS = 20_000
+/** How often a slower front end's address is tried: a connection, which starts no program. */
+const LATER_TRY_MS = 1000
+/** A line about a page beside the app, not the app's own. */
+const BESIDE_THE_APP = /\b(?:storybook|\w*studio|mail\w*)\b|:6006\b/i
 /** How long a stopped server and what it started get to exit before what's left is killed. */
 const STOP_GRACE_MS = 3000
 /** Attached-server health polling cadence (ms). */
@@ -193,6 +197,15 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   private printed: string[] = []
   /** Those after a `LOCAL_LABEL`: a dev server's own banner, not a link in what an app logs */
   private readonly local = new Set<string>()
+  /**
+   * An address for each port printed that may turn out to have the app's page, while one is waited
+   * for behind what's shown (`findPage`), and whether it's on a "Local" line. Kept apart from
+   * `printed`: an agent may act on those, and by now the app itself decides what's logged.
+   */
+  private later: Map<number, { url: string; banner: boolean; next: number; gap: number }> | null =
+    null
+  /** The HTTP status of what the preview opened by itself; null once anyone did anything. */
+  untouched: (() => number | null) | null = null
   /** Cuts `findApp`'s wait short: there's something new to look at, or nothing left to find. */
   private wakeFind = () => {}
   /** Cuts the attached health-poll wait short on detach/dispose/new run. */
@@ -830,6 +843,15 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const last = lines.at(-1)
     if (last) this.setLastLine(last)
 
+    if (this.later) {
+      for (const line of lines) {
+        if (BESIDE_THE_APP.test(line)) continue
+        for (const match of line.matchAll(LOCAL_URL)) {
+          const url = normalizeUrl(match[0])
+          if (url) this.noteLater(url, LOCAL_LABEL.test(line.slice(0, match.index)))
+        }
+      }
+    }
     if (this.state.status !== 'starting' || this.fixedUrl) return
     // Output almost always comes before or with the port: after a quiet spell, when the
     // looking has slowed down, look at once.
@@ -850,6 +872,62 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         if (!this.state.url) this.update({ url })
       }
     }
+  }
+
+  private noteLater(url: string, banner: boolean) {
+    const { later } = this
+    const port = portOf(url)
+    const known = later?.get(port)
+    if (!later || later.size >= MAX_PRINTED || (known && (known.banner || !banner))) return
+    later.set(port, { url, banner, next: 0, gap: LATER_TRY_MS })
+    this.wakeFind()
+  }
+
+  /**
+   * Nothing had a page, so what there is was opened: the 404 of the Vite behind Rails, or an API's
+   * JSON. The front end may only be slower, so for a while the addresses the server prints are
+   * asked too, and the first page of its own is shown instead: once, and only if nobody has done
+   * anything yet (`untouched`). Nobody reads a 404. An API may be what they came to see, so that
+   * makes way only for a front end's own banner, and only while its address still has no page.
+   * A port that wasn't printed may be a debugger's, and isn't looked for.
+   */
+  private async findPage(run: number, shown: string) {
+    const until = Date.now() + SLOW_START_MS
+    const status = () =>
+      run === this.run && this.proc && !this.stopping && Date.now() < until
+        ? (this.untouched?.() ?? null)
+        : null
+    const later: typeof this.later = new Map()
+    this.later = later
+    for (const url of this.printed) this.noteLater(url, this.local.has(url))
+    while (status() !== null) {
+      for (const [port, found] of later) {
+        if (port === portOf(shown) || Date.now() < found.next || !(await anyLoopbackOpen(port)))
+          continue
+        // Ever more rarely: each look at whose port it is starts programs.
+        found.next = Date.now() + found.gap
+        found.gap *= 2
+        const url = await this.pinnedUrl(found.url, port, this.proc?.pid)
+        if ((await this.ownAnswer(url)) !== 'page') continue
+        const api = status() === 200 && found.banner && (await this.ownAnswer(shown)) === 'other'
+        if (status() !== (api ? 200 : 404)) continue
+        this.later = null
+        this.gotPage = true
+        return this.update({ url })
+      }
+      await this.nap(LATER_TRY_MS)
+    }
+    if (this.later === later) this.later = null
+  }
+
+  /** What answers at `url`, if that's a port of this server's own. */
+  private async ownAnswer(url: string) {
+    const pid = this.proc?.pid
+    const own = pid && (await listenersOf(pid))?.find((l) => l.port === portOf(url))
+    if (!own) return null
+    const { hostname, pathname, search } = new URL(url)
+    const host = /^[\d.]+$|^\[/.test(hostname) ? hostname : loopbackFor(own.host)
+    return probePage(url, host, pathname + search)
   }
 
   /** Whether `run` is still starting: its command runs, and its app hasn't been found. */
@@ -1004,7 +1082,10 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       if (chosen) {
         const url = await this.pinnedUrl(chosen.url, chosen.port, pid)
         this.gotPage = chosen.kind === 'page'
-        if (live()) this.update({ status: 'running', url })
+        if (!live()) return
+        this.update({ status: 'running', url })
+        // A page that's only slow is the app's.
+        if (!this.gotPage && chosen.kind !== 'slow') void this.findPage(run, url)
         return
       }
       // An address printed after its port was asked.
@@ -1016,14 +1097,19 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       const wait = findInterval(elapsed, now - this.lastOutput, candidates.size > 0)
       // An address printed or a page found goes on at once, not a whole interval later; so
       // does the end of the run, which leaves no timer behind.
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, wait)
-        this.wakeFind = () => {
-          clearTimeout(timer)
-          resolve()
-        }
-      })
+      await this.nap(wait)
     }
+  }
+
+  /** Waits `ms`, or until `wakeFind`. */
+  private nap(ms: number) {
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms)
+      this.wakeFind = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
   }
 
   /**
