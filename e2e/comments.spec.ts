@@ -422,3 +422,43 @@ test('with a terminal waiting, its line stays while it can’t be used and says 
   await expect(anyLine).toHaveCount(0)
   expect(await focused(session)).toBe('message box')
 })
+
+test('in a top corner a terminal’s line comes under the message box, which stays where it is', async ({
+  launch,
+}) => {
+  const port = await freePort()
+  const session = await launch({
+    fixture: 'vite',
+    prefs: { chatSidebar: false, chatCorner: { x: 'right', y: 'top' } },
+    env: { GUI_E2E_OUTSIDE_MCP_PORT: String(port) },
+  })
+  await useStandIn(session)
+  await session.waitForPreview()
+  const token = await letOtherAgentsIn(session, port)
+  const composer = session.chat.locator('[data-composer]')
+  const terminal = session.chat.getByRole('button', { name: 'Send to terminal' })
+  await session.startPicking()
+  await session.overlayGesture(centerOf(await session.viewBox('h1')))
+  await expect(composer.locator('[data-piece="pick"]')).toHaveCount(1)
+  await composer.pressSequentially('make it smaller')
+  /** Where the message box is, once the chat has stopped moving. */
+  const top = async () => {
+    let last: number | undefined
+    return waitFor(async () => {
+      const y = (await composer.boundingBox())?.y
+      const still = y !== undefined && y === last
+      last = y
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      return still ? y : undefined
+    }, 'the message box at rest')
+  }
+  const before = await top()
+
+  const waiting = callTool(port, token, 'gui_wait_for_feedback', { timeoutSeconds: 60 })
+  await expect(terminal).toBeEnabled()
+  expect(await top()).toBe(before)
+  await terminal.click()
+  await waiting
+  // The chat folds into its bubble, which has the keyboard as after any message.
+  await expect.poll(() => focused(session)).toMatch(/Show chat/)
+})

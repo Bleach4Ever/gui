@@ -131,6 +131,11 @@ interface ComposerProps {
    */
   onShowConversation?: () => void
   /**
+   * It's alone in a top corner, so it grows down: a terminal's line, which comes by itself, goes
+   * under the message box rather than push down what's being typed.
+   */
+  fromTop?: boolean
+  /**
    * Floating, the room around the message box (its padding and the gaps between its lines)
    * drags the panel, as the header does: all there is to hold while it's the box alone.
    */
@@ -143,6 +148,7 @@ export function Composer({
   formRef,
   maxHeight,
   onShowConversation,
+  fromTop,
   onGrab,
 }: ComposerProps) {
   // The draft lives in the store: docking and floating remount this component.
@@ -366,22 +372,24 @@ export function Composer({
         )}
         <QueuedMessages meta={meta} running={running} />
         {feedback && (
-          <Line tone="info" icon={SquareTerminal}>
-            {terminalOff ? (
-              `Send to terminal ${terminalOff}.`
-            ) : (
-              <>
-                <TextButton
-                  key={meta.feedbackRequest}
-                  disabled={!feedback.text}
-                  onClick={() => void sendToTerminal()}
-                >
-                  Send to terminal
-                </TextButton>{' '}
-                Replies appear there.
-              </>
-            )}
-          </Line>
+          <div className={cn(fromTop && 'order-last')}>
+            <Line tone="info" icon={SquareTerminal}>
+              {terminalOff ? (
+                `Send to terminal ${terminalOff}.`
+              ) : (
+                <>
+                  <TextButton
+                    key={meta.feedbackRequest}
+                    disabled={!feedback.text}
+                    onClick={() => void sendToTerminal()}
+                  >
+                    Send to terminal
+                  </TextButton>{' '}
+                  Replies appear there.
+                </>
+              )}
+            </Line>
+          </div>
         )}
         {meta.selectionError && (
           <Line tone="error" role="alert">

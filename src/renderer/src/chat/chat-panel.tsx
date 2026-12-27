@@ -484,6 +484,7 @@ function FloatingPanel({
               ? () => gui.expandChat()
               : undefined
           }
+          fromTop={float.collapsed && top}
         />
       </div>
       {/* The hairline along the moving edge, rounded into the corners like the card's own. */}
