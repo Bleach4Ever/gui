@@ -89,6 +89,7 @@ While design mode is active, a transparent overlay view draws outlines, labels, 
 - Svelte (5 and 4) and Preact elements resolve through what their dev builds keep in the page: `__svelte_meta` on the element, `__source` in the tree below Preact's container (`framework-source.ts`). A page can hold old places (Svelte sends no update when an edit only moved lines), so a line counts as exact only if the file on disk still has the element's tag right there, the tags of the elements near it where the page says, and the words the page shows (`stillThere` in `source-place.ts`). Otherwise it's approximate. What a package drew is named by where the app uses it.
 - Server-rendered pages wait for hydration before reading fibers.
 - Source-map fetching, parsing, and lookup run in a bounded background worker so large maps do not block main.
+- From Astro 5 on, Astro's dev toolbar takes its attributes off the page as it loads, so in Astro projects a script in a JavaScript world of Gui's own, which page scripts can't reach, notes them as they go (`noted-source.ts`); nothing more is asked of the server. A line counts as exact only for the picked element itself, and only if the file on disk still has its tag there, the tags of the elements near it, and the words the page shows (`source-place.ts`). With `devToolbar` turned off Astro writes no attributes, and there's no source.
 
 ## Text edit
 
