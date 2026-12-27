@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { MAX_FEEDBACK_MESSAGE } from '../../../shared/bounded'
 import { withFileNames } from '../../../shared/file-links'
 import { turnName } from '../../../shared/reply-text'
 import { matchesShortcut, shortcutText } from '../../../shared/shortcuts'
@@ -26,6 +27,7 @@ import {
   Paperclip,
   Reply,
   Square,
+  SquareTerminal,
   TriangleAlert,
   X,
 } from '../lib/icons'
@@ -60,6 +62,7 @@ import {
   removeAttachments,
   removeRecordings,
   replaceDraftText,
+  sendFeedback,
   setFollowUp,
   setNotice,
   settleSend,
@@ -262,6 +265,33 @@ export function Composer({
     }
   }
 
+  // This route carries picks and a message only. Enter and the usual Send still go to Gui.
+  const feedback =
+    meta.feedbackRequest &&
+    meta.selection.length &&
+    !followUp &&
+    !pending &&
+    !attachments.length &&
+    !recordings.length
+      ? serializeDraft(draft.doc)
+      : null
+  const sendToTerminal = async () => {
+    if (!meta.feedbackRequest || sending.current) return
+    sending.current = true
+    try {
+      const sent = await sendFeedback(meta.feedbackRequest, draft)
+      setNotice(
+        sent
+          ? 'Sent. Look for the reply in your terminal.'
+          : 'The request or picks changed. Check your draft and try again.',
+      )
+    } catch {
+      setNotice('Couldn’t confirm delivery. Check your terminal before sending again.')
+    } finally {
+      sending.current = false
+    }
+  }
+
   const commands = useCommandMenu({
     text,
     caret: caretOffset(draft),
@@ -330,6 +360,26 @@ export function Composer({
           </Line>
         )}
         <QueuedMessages meta={meta} running={running} />
+        {feedback && !feedback.order.file.length && !feedback.order.image.length && (
+          <Line tone="info" icon={SquareTerminal}>
+            {feedback.text.length > MAX_FEEDBACK_MESSAGE ? (
+              <>
+                Shorten your message to {MAX_FEEDBACK_MESSAGE} characters to send to the terminal.
+              </>
+            ) : (
+              <>
+                <TextButton
+                  key={meta.feedbackRequest}
+                  disabled={!feedback.text}
+                  onClick={() => void sendToTerminal()}
+                >
+                  Send to terminal
+                </TextButton>{' '}
+                Replies appear there.
+              </>
+            )}
+          </Line>
+        )}
         {meta.selectionError && (
           <Line tone="error" role="alert">
             {meta.selectionError}

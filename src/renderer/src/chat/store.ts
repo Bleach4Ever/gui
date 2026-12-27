@@ -559,6 +559,25 @@ const steerMessage = (itemId: string) => () =>
 const permission = (itemId: string) => () =>
   document.querySelector(`[data-permission="${CSS.escape(itemId)}"]`)
 
+/** A terminal reply produces no local turn to clear the draft. Keep edits made in flight. */
+export async function sendFeedback(requestId: string, draft: EditorState) {
+  const { text, order } = serializeDraft(draft.doc)
+  if (useChat.getState().draft.doc !== draft.doc || order.file.length || order.image.length) {
+    return false
+  }
+  sendingWith(order.pick)
+  try {
+    const accepted = await gui.sendFeedback(requestId, text, order.pick)
+    if (accepted && useChat.getState().draft.doc === draft.doc) {
+      clearDraft()
+      flushUnsent()
+    }
+    return accepted
+  } finally {
+    sentDone()
+  }
+}
+
 interface Sent {
   prompt: string
   images: string[]

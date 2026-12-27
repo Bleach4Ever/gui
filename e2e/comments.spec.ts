@@ -278,3 +278,64 @@ test('an agent outside Gui waiting for feedback gets Return from a pick note, an
   expect(await turnCount(session)).toBe(turns)
   expect(await selecting(session)).toBe(true)
 })
+
+test('the composer sends picks to a waiting terminal only on an explicit click', async ({
+  launch,
+}) => {
+  const port = await freePort()
+  const session = await launch({
+    fixture: 'vite',
+    env: { GUI_E2E_OUTSIDE_MCP_PORT: String(port) },
+  })
+  await useStandIn(session)
+  await session.waitForPreview()
+  const token = await letOtherAgentsIn(session, port)
+  const turns = await turnCount(session)
+  const composer = session.chat.locator('[data-composer]')
+  const terminal = session.chat.getByRole('button', { name: 'Send to terminal' })
+  await session.startPicking()
+  await session.overlayGesture(centerOf(await session.viewBox('h1')))
+  await expect(composer.locator('[data-piece="pick"]')).toHaveCount(1)
+  await composer.pressSequentially('make it smaller')
+  await expect(terminal).toHaveCount(0)
+
+  const first = callTool(port, token, 'gui_wait_for_feedback', { timeoutSeconds: 2 })
+  await expect(terminal).toBeEnabled()
+  const {
+    feedbackRequest,
+    selection: [pick],
+  } = (await session.chatSnapshot()).meta
+  expect((await first).text).toContain('No feedback sent')
+  await expect(terminal).toHaveCount(0)
+  await expect(composer).toContainText('make it smaller')
+
+  const waiting = callTool(port, token, 'gui_wait_for_feedback', { timeoutSeconds: 30 })
+  await expect(terminal).toBeEnabled()
+  // A delayed click from the expired request must not answer the new one.
+  if (!feedbackRequest) throw new Error('Expected a live feedback request')
+  const accepted = await session.chat.evaluate(
+    ([requestId, pickId]) => window.gui.sendFeedback(requestId, 'stale', [pickId]),
+    [feedbackRequest, pick.id],
+  )
+  expect(accepted).toBe(false)
+  await terminal.click()
+  const feedback = await waiting
+  expect(feedback.isError).toBe(false)
+  expect(feedback.text).toContain(`Pick ID: ${pick.id}`)
+  expect(feedback.text).toContain('Message from the user: [Selection 1] make it smaller')
+  expect(feedback.text).toContain('Element: <h1>')
+  await expect(composer).toHaveText('')
+  await expect(terminal).toHaveCount(0)
+  expect(await turnCount(session)).toBe(turns)
+
+  // Even with a listener, the normal shortcut still starts a turn in Gui.
+  await session.overlayGesture(centerOf(await session.viewBox('button.counter')))
+  await expect(composer.locator('[data-piece="pick"]')).toHaveCount(1)
+  const other = callTool(port, token, 'gui_wait_for_feedback', { timeoutSeconds: 3 })
+  await composer.pressSequentially('make it blue')
+  await expect(terminal).toBeEnabled()
+  await composer.press('Enter')
+  const { turn } = await session.waitForTurn(turns)
+  expect(turn.prompt).toBe('[Selection 1] make it blue')
+  expect((await other).text).toContain('No feedback sent')
+})

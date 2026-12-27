@@ -36,7 +36,12 @@ import {
   isFrameId,
   parseManifest,
 } from '../shared/board'
-import { MAX_FEEDBACK_WAITERS, MAX_REMOTE_PICKS, normalizePickNote } from '../shared/bounded'
+import {
+  MAX_FEEDBACK_MESSAGE,
+  MAX_FEEDBACK_WAITERS,
+  MAX_REMOTE_PICKS,
+  normalizePickNote,
+} from '../shared/bounded'
 import { wheelZoomFactor, ZOOM_STEP } from '../shared/camera'
 import {
   type DevicePoint,
@@ -774,7 +779,8 @@ export class ProjectTab implements ChatPanelOwner {
   private remoteSelection: Picked[] = []
   /** Outside agents waiting on `gui_wait_for_feedback` for this tab's current opening. */
   private readonly feedbackWaiters = new Set<{
-    resolve: (picks: Picked[], cursor: number) => void
+    id: string
+    resolve: (picks: Picked[], cursor: number, message?: string) => void
     cancel: () => void
   }>()
   /** Monotonic submission cursor, recent batch history, and recently submitted pick IDs. */
@@ -2681,6 +2687,8 @@ export class ProjectTab implements ChatPanelOwner {
     })
     this.bindChat(chat, this.waitingNotice(chat, root, resources))
     resources.chat = chat
+    // A terminal can already be waiting when the user first opens the chat.
+    chat.setFeedbackRequest(this.feedbackRequest)
     this.panel.untuck()
     chat.setCanSelect(this.canSelect)
     if (board) chat.setCanvasEmpty(board.frames.length === 0)
@@ -4876,7 +4884,8 @@ export class ProjectTab implements ChatPanelOwner {
     timeoutMs: number,
     since?: number,
   ): Promise<
-    { status: 'submitted'; picks: Picked[]; cursor: number } | { status: 'timeout'; cursor: number }
+    | { status: 'submitted'; picks: Picked[]; cursor: number; message?: string }
+    | { status: 'timeout'; cursor: number }
   > {
     if (signal.aborted || this.feedbackWaiters.size >= MAX_FEEDBACK_WAITERS) {
       return Promise.resolve({ status: 'timeout', cursor: this.feedbackTracker.latestSeq })
@@ -4902,7 +4911,7 @@ export class ProjectTab implements ChatPanelOwner {
       }
       const finish = (
         result:
-          | { status: 'submitted'; picks: Picked[]; cursor: number }
+          | { status: 'submitted'; picks: Picked[]; cursor: number; message?: string }
           | { status: 'timeout'; cursor: number },
       ) => {
         if (settled) return
@@ -4912,8 +4921,9 @@ export class ProjectTab implements ChatPanelOwner {
       }
       const onAbort = () => finish({ status: 'timeout', cursor: this.feedbackTracker.latestSeq })
       const waiter = {
-        resolve: (picks: Picked[], cursor: number) =>
-          finish({ status: 'submitted', picks, cursor }),
+        id: randomUUID(),
+        resolve: (picks: Picked[], cursor: number, message?: string) =>
+          finish({ status: 'submitted', picks, cursor, message }),
         cancel: () => finish({ status: 'timeout', cursor: this.feedbackTracker.latestSeq }),
       }
       const timer = setTimeout(
@@ -4982,15 +4992,7 @@ export class ProjectTab implements ChatPanelOwner {
     const picks = mergeSubmittedPicks([this.currentSelection()])
     if (!picks.length) return
     if (this.feedbackWaiters.size > 0) {
-      const submitted = picks.map((picked) => ({ ...picked }))
-      const cursor = this.feedbackTracker.record(submitted)
-      this.pendingFeedback = null
-      const waiters = [...this.feedbackWaiters]
-      this.feedbackWaiters.clear()
-      this.syncFeedbackListening()
-      this.setPicks([])
-      this.showFeedbackNotice('sent', 'Sent to agent', 2400)
-      for (const waiter of waiters) waiter.resolve(submitted, cursor)
+      this.deliverFeedback(picks)
       return
     }
     const callback = this.feedbackCallback
@@ -5046,6 +5048,43 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
+  /** A composer message needs one live request. Webhooks alone cannot receive it. */
+  private get feedbackRequest() {
+    if (this.state.remote || this.feedbackWaiters.size !== 1) return undefined
+    return this.feedbackWaiters.values().next().value?.id
+  }
+
+  /** A stale click must never fall through to another listener, the webhook or the offline queue. */
+  sendFeedback(requestId: string, message: string, pickIds: string[]): boolean {
+    if (this.disposed || requestId !== this.feedbackRequest) return false
+    if (!message.trim() || message.length > MAX_FEEDBACK_MESSAGE || !pickIds.length) return false
+    const selection = this.currentSelection()
+    // The message calls the picks [Selection 1], [Selection 2], ... in this exact order.
+    if (
+      selection.length !== pickIds.length ||
+      selection.some((pick, i) => pick.id !== pickIds[i])
+    ) {
+      return false
+    }
+    const draft = this.activeNoteDraft
+    if (draft) this.setPickNote(draft.id, draft.text)
+    this.deliverFeedback(this.currentSelection(), message)
+    return true
+  }
+
+  private deliverFeedback(picks: Picked[], message?: string) {
+    const submitted = picks.map((picked) => ({ ...picked }))
+    // Only the picks are replayable by cursor. The message is for the live request alone.
+    const cursor = this.feedbackTracker.record(submitted)
+    this.pendingFeedback = null
+    const waiters = [...this.feedbackWaiters]
+    this.feedbackWaiters.clear()
+    this.syncFeedbackListening()
+    this.setPicks([])
+    this.showFeedbackNotice('sent', 'Sent to agent', 2400)
+    for (const waiter of waiters) waiter.resolve(submitted, cursor, message)
+  }
+
   private clearFeedbackWaiters() {
     const waiters = [...this.feedbackWaiters]
     this.feedbackWaiters.clear()
@@ -5080,6 +5119,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   private syncFeedbackListening() {
     const listening = this.feedbackWaiters.size > 0 || this.feedbackCallback !== null
+    this.resources.chat?.setFeedbackRequest(this.feedbackRequest)
     this.picker.setFeedbackListening(listening)
     this.syncPhonePicks()
     if (this.state.remote && this.state.remote.feedbackListening !== listening) {

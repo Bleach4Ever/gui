@@ -149,7 +149,7 @@ export interface OutsideTarget {
     timeoutMs: number,
     since?: number,
   ) => Promise<
-    | { status: 'submitted'; picks: Picked[]; cursor?: number }
+    | { status: 'submitted'; picks: Picked[]; cursor?: number; message?: string }
     | { status: 'timeout'; cursor?: number }
   >
   backends: Pick<McpBackends, 'tools' | 'recordings' | 'board' | 'onActivity'>
@@ -449,15 +449,15 @@ export interface OutsideBuildContext {
   opener: OutsideOpener
 }
 
-function formatSelection(selection: Picked[], cursor?: number): CallToolResult {
-  // No message names the picks here (named: false), and the agent sees images.
+function formatSelection(selection: Picked[], cursor?: number, message?: string): CallToolResult {
+  // The composer names picks in its message. A toolbar submission has only the picks.
   // describeSelection gives only text and images; ACP's blocks aren't MCP's type.
   const idLine =
     selection.length === 1
       ? `Pick ID: ${selection[0].id}`
       : `Pick IDs: ${selection.map((pick, i) => `[Selection ${i + 1}] ${pick.id}`).join(', ')}`
   const header = cursor !== undefined ? `${idLine}\nCursor: ${cursor}` : idLine
-  const content = describeSelection(selection, false, true).flatMap<
+  const content = describeSelection(selection, !!message, true).flatMap<
     CallToolResult['content'][number]
   >((block) =>
     block.type === 'text'
@@ -466,6 +466,7 @@ function formatSelection(selection: Picked[], cursor?: number): CallToolResult {
         ? [{ type: 'image' as const, data: block.data, mimeType: block.mimeType }]
         : [],
   )
+  if (message) content.unshift({ type: 'text', text: `Message from the user: ${message}` })
   return { content: [{ type: 'text' as const, text: header }, ...content] }
 }
 
@@ -837,7 +838,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
     {
       title: 'Wait for the user to send Design-mode feedback',
       description:
-        'Wait for the user to submit Design-mode picks/notes (Enter/Send), returning picks, Pick IDs, screenshots, and a monotonic `Cursor`. Pass `since` (last Cursor) to drain queued bursts immediately. Defaults to 50s; call in a loop to keep listening.',
+        'Wait for the user to submit Design-mode picks/notes (Enter/Send), returning picks, any accompanying message, Pick IDs, screenshots, and a monotonic `Cursor`. Pass `since` (last Cursor) to drain queued bursts immediately. Defaults to 50s; call in a loop to keep listening.',
       inputSchema: {
         timeoutSeconds: z
           .number()
@@ -868,7 +869,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
         )
       }
       if (!result.picks.length) return text(NOTHING_PICKED)
-      return formatSelection(result.picks, result.cursor)
+      return formatSelection(result.picks, result.cursor, result.message)
     },
   )
   // Project descriptions (a canvas's tools say where they differ); never one that loads a website.
