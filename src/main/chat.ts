@@ -227,6 +227,13 @@ interface TurnRecord {
   steered: string[]
   /** The user said the message aloud (`sendComment`): its prompt says a word may be misheard */
   spoken?: boolean
+  /**
+   * The subagents the agent last said are at work. One it only announced isn't here: it may never
+   * say that one has finished.
+   */
+  atWork: Set<string>
+  /** Called once `atWork` is empty; `lost`: the agent can't see the last of them any more */
+  allDone?: (lost: boolean) => void
 }
 
 /** A message as the queue holds it: what it shows (`item`) and what it takes (`payload`). */
@@ -689,6 +696,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         cancelRequested: false,
         settled: Promise.resolve(),
         steered: [],
+        atWork: new Set(),
       })) ?? []
     this.redoPoint = saved?.redo ?? null
     this.savedVersions = saved?.versions ?? []
@@ -1104,6 +1112,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       cancelRequested: false,
       settled: Promise.resolve(),
       steered: [],
+      atWork: new Set(),
     }
     this.lock = record
     const epoch = this.epoch
@@ -1833,6 +1842,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       cancelRequested: false,
       settled: Promise.resolve(),
       steered: queued?.steered ?? [],
+      atWork: new Set(),
       ...(spoken ? { spoken } : {}),
     }
     this.records.push(record)
@@ -2144,7 +2154,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
       // From now until the agent answers, a message can go into this reply.
       this.prompting = { record, agent, info }
       if (info.supportsSteering) this.patchMeta({ canSteer: true })
-      const response = await pending.finally(() => this.endPrompting(record))
+      const response = await pending
+        .finally(() => this.endPrompting(record))
+        .catch(async (error: unknown) => {
+          await this.subagentsDone(record, agent)
+          throw error
+        })
       status = response.stopReason === 'cancelled' ? 'cancelled' : 'done'
       // Only a prompt the agent got through counts as delivering the instructions.
       if (preamble && status === 'done' && live() && this.agent === agent) {
@@ -2177,6 +2192,10 @@ export class ChatController extends EventEmitter<ChatEvents> {
               ? 'The agent declined this request.'
               : 'The agent hit its output limit.',
         })
+      }
+      if (status === 'done' && record.atWork.size > 0) {
+        await this.subagentsDone(record, agent)
+        if (stopped()) status = 'cancelled'
       }
     } catch (error) {
       if (stopped()) status = 'cancelled'
@@ -2914,7 +2933,14 @@ export class ChatController extends EventEmitter<ChatEvents> {
     // SubagentRouter fills in the labels it knows; null is one the agent never gave.
     if (update.title) item.title = update.title
     if (update.description !== undefined) item.description = update.description ?? null
-    Object.assign(item, subagentPatch(update, Date.now()))
+    const patch = subagentPatch(update, Date.now())
+    Object.assign(item, patch)
+    if (patch.status) {
+      const lost = record.atWork.has(item.id) && update.state?.state === 'unknown'
+      if (isWorking(item)) record.atWork.add(item.id)
+      else record.atWork.delete(item.id)
+      if (record.atWork.size === 0) record.allDone?.(lost)
+    }
     this.syncKeepAwake()
   }
 
@@ -2939,6 +2965,22 @@ export class ChatController extends EventEmitter<ChatEvents> {
   /** The subagents of a turn. */
   private subagentsOf(record: TurnRecord) {
     return record.turn.items.filter((item): item is SubagentItem => item.kind === 'subagent')
+  }
+
+  /**
+   * An agent can answer while subagents it started still work (Codex does). The turn is theirs
+   * too: Undo takes back what they change, their questions are asked, Stop reaches them, and the
+   * next message waits. Resolves once none is at work; rejects when the agent quits first, also
+   * when that's Codex itself: its adapter then only says that it can't see its subagents any more,
+   * as it does of one that another closed.
+   */
+  private async subagentsDone(record: TurnRecord, agent: AgentSession) {
+    if (record.atWork.size === 0) return
+    await agent.untilExit(
+      new Promise<void>((resolve, reject) => {
+        record.allDone = (lost) => (lost ? reject(agent.exitError()) : resolve())
+      }),
+    )
   }
 
   /**

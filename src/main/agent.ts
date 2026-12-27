@@ -949,7 +949,8 @@ export class AgentSession {
     return { action: 'accept', content }
   }
 
-  private untilExit<T>(promise: Promise<T>) {
+  /** `promise`, or why the agent quit when it does before that settles. */
+  untilExit<T>(promise: Promise<T>) {
     return Promise.race([promise, this.exited])
   }
 
@@ -988,9 +989,14 @@ export class AgentSession {
     )
   }
 
-  private exitError(code: number | null, signal: NodeJS.Signals | null) {
+  /** That it stopped, and how if it's the adapter that did. */
+  exitError(code: number | null = null, signal: NodeJS.Signals | null = null) {
     const output = this.stderr.trim().split('\n').slice(-3).join('\n')
-    const how = signal ? `Exited on ${signal}` : `Exited with code ${code}`
+    const how = signal
+      ? `Exited on ${signal}`
+      : code === null
+        ? 'Exited'
+        : `Exited with code ${code}`
     return new AgentError(
       `${agentName(this.agentId)} stopped unexpectedly.`,
       output ? `${how}:\n${output}` : how,
